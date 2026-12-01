@@ -25,6 +25,7 @@ const athleteFileKinds = {
   photo: { maximumBytes: 8 * 1024 * 1024, types: /^image\// },
   entryVideo: { maximumBytes: 50 * 1024 * 1024, types: /^video\// },
   medicalCertificate: { maximumBytes: 15 * 1024 * 1024, types: /^(application\/pdf|image\/)/ },
+  paymentReceipt: { maximumBytes: 8 * 1024 * 1024, types: /^(application\/pdf|image\/(jpeg|png|webp))$/ },
   music: { maximumBytes: 50 * 1024 * 1024, types: /^audio\// }
 };
 
@@ -434,12 +435,23 @@ function replaceAccountAthlete(profile, athlete) {
   return { ...profile, athletes: profile.athletes.map(item => item.id === athlete.id ? athlete : item) };
 }
 
-function registrationCompleteness(profile) {
+function isFac2027(tenantKey, event) {
+  return tenantKey === 'freestyle-academy-asd-cc67c735'
+    && String(event?.startsAt).slice(0, 10) === '2027-04-17'
+    && String(event?.endsAt).slice(0, 10) === '2027-04-18';
+}
+
+function registrationPaymentConfirmed(profile, fac2027) {
+  return profile.review?.paymentStatus === 'received' && (!fac2027 || Boolean(profile.attachments?.paymentReceipt?.cloudPath));
+}
+
+function registrationCompleteness(profile, fac2027 = false) {
   const attachments = profile.attachments || {};
   const review = profile.review || {};
   const missing = [];
   if (review.videoStatus !== 'approved') missing.push('video entry approvato');
   if (review.paymentStatus !== 'received') missing.push('pagamento');
+  if (fac2027 && !attachments.paymentReceipt?.cloudPath) missing.push('contabile del bonifico');
   if (!attachments.photo) missing.push('foto');
   if (!attachments.medicalCertificate) missing.push('certificato medico');
   if (!attachments.music) missing.push('MP3');
@@ -456,6 +468,17 @@ function registrationPhase(registration = {}) {
   if (preClose && now <= preClose) return 'pre-registration';
   if (close && now <= close) return 'registration';
   return 'closed';
+}
+
+function canUploadAthleteFile(event, tenantKey, profile, kind) {
+  const phase = registrationPhase(event?.registration);
+  if (!isFac2027(tenantKey, event)) {
+    return kind !== 'paymentReceipt' && ['pre-registration', 'registration'].includes(phase);
+  }
+  if (phase === 'pre-registration') return kind !== 'paymentReceipt';
+  return phase === 'registration' && profile.review?.videoStatus === 'approved'
+    && profile.review.status !== 'withdrawn' && ['music', 'paymentReceipt'].includes(kind)
+    && !profile.attachments?.[kind];
 }
 
 async function athleteSession(request, supabase) {
@@ -990,7 +1013,7 @@ async function handleApi(request, response, requestUrl) {
     sendJson(response, 200, {
       tenantKey, organizationName: state.name || '', brand: state.brand || {}, language: normalizeLanguage(state.language),
       event: event ? { id: event.id, name: event.name, location: event.location, startsAt: event.startsAt, endsAt: event.endsAt, disciplines: event.disciplines || [], categories: event.categories || [] } : null,
-      registration, readOnly:Boolean(entitlements?.readOnly), phase: entitlements?.readOnly ? 'closed' : registrationPhase(registration), serverTime: new Date().toISOString()
+      registration, fac2027: isFac2027(tenantKey, event), readOnly:Boolean(entitlements?.readOnly), phase: entitlements?.readOnly ? 'closed' : registrationPhase(registration), serverTime: new Date().toISOString()
     });
     return true;
   }
@@ -1127,28 +1150,41 @@ async function handleApi(request, response, requestUrl) {
     await assertTrialWritable(supabase,session.tenant_key);
     const tenant = await readTenant(supabase, session.tenant_key, 'state_json');
     const event = tenant && stateFromRow(tenant.state_json).events?.find(item => item.id === session.event_id);
-    if (!['pre-registration', 'registration'].includes(registrationPhase(event?.registration || {}))) {
-      sendJson(response, 403, { error: 'registration-closed', message: 'Il termine per modificare la scheda è scaduto.' }); return true;
+    if (!canUploadAthleteFile(event, session.tenant_key, profile, kind)) {
+      sendJson(response, 403, { error: 'registration-file-locked', message: 'Questo allegato non è modificabile in questa fase. Contatta l’organizzazione.' }); return true;
     }
     const contentType = String(request.headers['content-type'] || 'application/octet-stream').split(';')[0].trim().toLowerCase();
     if (!rules.types.test(contentType)) { sendJson(response, 415, { error: 'invalid-file-type', message: 'Formato del file non consentito.' }); return true; }
     const body = await readBufferBody(request, rules.maximumBytes);
     if (!body.length) { sendJson(response, 400, { error: 'empty-file', message: 'Il file è vuoto.' }); return true; }
+    if (isFac2027(session.tenant_key, event) && kind === 'music' && !/^(audio\/mpeg|audio\/mp3)$/.test(contentType)) {
+      sendJson(response, 415, { error: 'invalid-file-type', message: 'Carica un file MP3.' }); return true;
+    }
     const originalName = decodeURIComponent(String(request.headers['x-file-name'] || 'file')).slice(0, 180);
     const safeName = originalName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'file';
     const storagePath = `${session.tenant_key}/athletes/${account.id}/${profile.id}/${kind}/${crypto.randomUUID()}-${safeName}`;
     const { error: uploadError } = await supabase.storage.from(storageBucket).upload(storagePath, body, { contentType, upsert: false });
     if (uploadError) { sendJson(response, 502, { error: 'storage-upload-error', message: 'Caricamento cloud non riuscito.' }); return true; }
+    const fac2027 = isFac2027(session.tenant_key, event);
+    if (fac2027 && !canUploadAthleteFile(event, session.tenant_key, profile, kind)) {
+      await supabase.storage.from(storageBucket).remove([storagePath]);
+      sendJson(response, 403, { error: 'registration-file-locked', message: 'La finestra per questo allegato si è chiusa. Contatta l’organizzazione.' }); return true;
+    }
     const now = new Date().toISOString();
     const durationSeconds = Math.max(0, Math.min(7200, Number(request.headers['x-media-duration']) || 0));
     profile.attachments = profile.attachments || {};
     profile.attachments[kind] = { name: originalName, type: contentType, size: body.length, durationSeconds, cloudPath: storagePath, provider: 'supabase-storage', uploadedAt: now };
     if (kind === 'music' && durationSeconds) profile.performanceDuration = Math.round(durationSeconds);
+    if (fac2027 && kind === 'entryVideo') {
+      profile.review = { ...profile.review, status: 'submitted', videoStatus: 'pending', facChecks: { ...profile.review.facChecks, video: false } };
+    }
     const savedAccountProfile = replaceAccountAthlete(accountProfile, profile);
-    const { data: updated, error: updateError } = await supabase.from(registrationTable)
-      .update({ profile_json: savedAccountProfile, updated_at: now }).eq('id', account.id)
-      .select('id,event_id,email,profile_json,status,created_at,updated_at').single();
+    let update = supabase.from(registrationTable).update({ profile_json: savedAccountProfile, updated_at: now }).eq('id', account.id);
+    if (fac2027) update = update.eq('updated_at', account.updated_at);
+    const { data: updated, error: updateError } = await update.select('id,event_id,email,profile_json,status,created_at,updated_at').maybeSingle();
+    if (updateError || !updated) await supabase.storage.from(storageBucket).remove([storagePath]);
     if (updateError) throw databaseError(updateError);
+    if (!updated) { sendJson(response, 409, { error: 'registration-changed', message: 'La scheda è stata aggiornata. Ricarica la pagina e riprova.' }); return true; }
     const { data: signed } = await supabase.storage.from(storageBucket).createSignedUrl(storagePath, 3600);
     updated.profile = updated.profile_json; delete updated.profile_json;
     sendJson(response, 201, { account: updated, attachment: profile.attachments[kind], url: signed?.signedUrl || null });
@@ -1211,6 +1247,9 @@ async function handleApi(request, response, requestUrl) {
     const auth = await authenticatedTenant(request, response, adminRoute.tenantKey);
     if (!auth) return true;
     const eventId = String(requestUrl.searchParams.get('eventId') || '');
+    const tenant = adminRoute.tenantKey === 'freestyle-academy-asd-cc67c735'
+      ? await readTenant(auth.supabase, adminRoute.tenantKey, 'state_json') : null;
+    const fac2027 = isFac2027(adminRoute.tenantKey, stateFromRow(tenant?.state_json)?.events?.find(event => event.id === eventId));
     const { data, error } = await auth.supabase.from(registrationTable).select('id,event_id,email,profile_json,status,created_at,updated_at').eq('tenant_key', adminRoute.tenantKey).eq('event_id', eventId).order('created_at', { ascending: true });
     if (error) throw databaseError(error);
     const registrations = (data || []).flatMap(item => {
@@ -1224,13 +1263,13 @@ async function handleApi(request, response, requestUrl) {
         event_id: item.event_id,
         email: item.email,
         profile,
-        status: item.status,
-        completeness: registrationCompleteness(profile),
+        status: fac2027 && registrationPaymentConfirmed(profile, true) ? 'registered' : item.status,
+        completeness: registrationCompleteness(profile, fac2027),
         created_at: item.created_at,
         updated_at: item.updated_at
       }));
     });
-    sendJson(response, 200, { registrations });
+    sendJson(response, 200, { registrations, fac2027 });
     return true;
   }
 
@@ -1270,8 +1309,12 @@ async function handleApi(request, response, requestUrl) {
     const tenant = await readTenant(auth.supabase, adminRoute.tenantKey, 'state_json');
     const tenantState = stateFromRow(tenant?.state_json);
     const event = (tenantState.events || []).find(item => item.id === row.event_id) || tenantState.events?.[0] || {};
+    const fac2027 = isFac2027(adminRoute.tenantKey, event);
+    if (fac2027 && action === 'mark-paid' && (!profile.attachments?.paymentReceipt?.cloudPath || review.videoStatus !== 'approved' || review.status === 'withdrawn')) {
+      sendJson(response, 409, { error: 'payment-receipt-required', message: 'Per confermare il pagamento servono un video approvato e la contabile del bonifico.' }); return true;
+    }
     if (body.facChecks && event.competitionRules?.enabled) review.facChecks = { video: body.facChecks.video === true, eligibility: body.facChecks.eligibility === true, duo: body.facChecks.duo === true };
-    const completeness = registrationCompleteness(profile);
+    const completeness = registrationCompleteness(profile, fac2027);
     if (action === 'approve-roster') {
       const ruleErrors = CompetitionRules.issues(event, profile, row.created_at);
       if (ruleErrors.length) { sendJson(response, 409, { error: 'competition-rules', message: ruleErrors.join(' ') }); return true; }
@@ -1282,7 +1325,7 @@ async function handleApi(request, response, requestUrl) {
 
     const mailSettings = await readEmailSettings(auth, adminRoute.tenantKey);
     const transport = await organizationEmailTransport(mailSettings, auth, adminRoute.tenantKey);
-    const emailContext = { organizationName: tenantState.name || 'ScoreFlow', eventName: event.name || 'competizione', reason: review.reason, categoryName: String(body.categoryName || profile.categoryName || ''), missing: registrationCompleteness(profile).missing, language: normalizeLanguage(profile.preferredLanguage || tenantState.language) };
+    const emailContext = { organizationName: tenantState.name || 'ScoreFlow', eventName: event.name || 'competizione', reason: review.reason, categoryName: String(body.categoryName || profile.categoryName || ''), missing: completeness.missing, language: normalizeLanguage(profile.preferredLanguage || tenantState.language) };
     if (action === 'send-notification') {
       const notificationId = String(body.notificationId || '');
       const index = notificationId ? review.notifications.findIndex(item => item.id === notificationId) : review.notifications.length - 1;
@@ -1298,7 +1341,7 @@ async function handleApi(request, response, requestUrl) {
     const savedProfile = replaceAccountAthlete(accountProfile, profile);
     const { data: updated, error: updateError } = await auth.supabase.from(registrationTable).update({ profile_json: savedProfile, updated_at: now }).eq('id', row.id).select('id,email,updated_at').single();
     if (updateError) throw databaseError(updateError);
-    sendJson(response, 200, { registration: { ...updated, athleteId: profile.id, profile, completeness: registrationCompleteness(profile) }, emailConfigured: Boolean(transport) });
+    sendJson(response, 200, { registration: { ...updated, athleteId: profile.id, profile, completeness: registrationCompleteness(profile, fac2027) }, emailConfigured: Boolean(transport) });
     return true;
   }
 
@@ -1350,7 +1393,7 @@ async function handleApi(request, response, requestUrl) {
     if (auth.access?.role === 'public') throw accountFailure('File non disponibile alla postazione pubblica.',403,'file-access-denied');
     const body = await readJsonBody(request, 64 * 1024);
     const storagePath = String(body.path || '');
-    if (auth.access && ['judge','presenter'].includes(auth.access.role)) {
+    if (auth.access && (['judge','presenter'].includes(auth.access.role) || /\/paymentReceipt\//.test(storagePath))) {
       const row = await readTenant(auth.supabase, filesRoute.tenantKey);
       const event = stateFromRow(row?.state_json).events?.find(e => e.id === auth.access.event_id);
       const allowed = [event?.rules?.file?.cloudPath, ...(event?.participants || []).map(p => p.attachments?.entryVideo?.cloudPath)].filter(Boolean);

@@ -1081,11 +1081,12 @@
   function registrationToParticipant(event, entry) {
     const profile = entry.profile || {};
     const { paymentReceipt, ...attachments } = profile.attachments || {};
+    const athleteName = `${profile.firstName || ""} ${profile.lastName || ""}`.trim();
     const existing = event.participants.find(item => item.registrationId === entry.id && item.registrationAthleteId === entry.athleteId)
-      || event.participants.find(item => item.email === entry.email && item.name === `${profile.firstName || ""} ${profile.lastName || ""}`.trim());
+      || (!entry.fac2027 && event.participants.find(item => item.email === entry.email && item.name === athleteName));
     const participant = existing || { id: uid("participant"), order: event.participants.length + 1, status: "registered", round: "qualification", attempt: 1, attachments: {} };
     Object.assign(participant, {
-      registrationId: entry.id, registrationAthleteId: entry.athleteId || profile.id, email: entry.email, name: `${profile.firstName || ""} ${profile.lastName || ""}`.trim(),
+      registrationId: entry.id, registrationAthleteId: entry.athleteId || profile.id, email: entry.email, name: [athleteName, entry.partnerName].filter(Boolean).join(" / "),
       club: profile.schoolName || "", schoolName: profile.schoolName || "", coachName: profile.coachName || "", coachPhone: profile.coachPhone || "",
       phone: profile.phone || "", birthDate: profile.birthDate || "", birthPlace: profile.birthPlace || "", gender: profile.gender || "",
       taxCode: profile.taxCode || "", nationality: profile.nationality || "", address: profile.address || "", city: profile.city || "",
@@ -1230,6 +1231,7 @@
   async function renderRegistrations(organization, message = "") {
     const event = ensureEventData(organization.events[0]);
     const registration = event.registration;
+    const preRegistrationActive = registration.enabled && Date.parse(registration.preRegistrationOpensAt || 0) <= Date.now() && Date.parse(registration.preRegistrationClosesAt || 0) >= Date.now();
     $("#moduleContent").innerHTML = `<article class="dash-card loading-state" aria-busy="true"><span class="loading-indicator" aria-hidden="true"></span><div><h3>Prepariamo le tue iscrizioni</h3><p>Caricamento delle schede e delle preferenze email…</p></div></article>`;
     const [registrationsResult, emailResult] = await Promise.allSettled([adminRegistrations(organization), emailSettingsRequest(organization)]);
     const registrations = registrationsResult.status === "fulfilled" ? registrationsResult.value : {};
@@ -1246,6 +1248,8 @@
     const cards = entries.map(entry => {
       const profile = entry.profile || {};
       const review = profile.review || {};
+      const partner = registrations.fac2027 && profile.duoRole === "partner";
+      const waitingForPartner = registrations.fac2027 && profile.duoRole === "lead" && !entry.duoPaired;
       const synced = event.participants.some(item => item.registrationId === entry.id && item.registrationAthleteId === entry.athleteId);
       const complete = Boolean(entry.completeness?.complete);
       const missing = entry.completeness?.missing || [];
@@ -1263,6 +1267,7 @@
       return `<article class="registration-review-card" data-registration-key="${escapeHtml(key)}">
         <div class="registration-review-head"><div><p class="eyebrow">${entry.accountType === "group" ? "Scuola / coach" : "Iscrizione individuale"}</p><h3>${escapeHtml(`${profile.firstName || ""} ${profile.lastName || ""}`.trim())}</h3><small>${escapeHtml(entry.email)} · ${escapeHtml(profile.schoolName || "Scuola assente")}</small></div><span class="state-badge ${review.status === "roster-approved" ? "completed" : review.status === "withdrawn" ? "dns" : review.status === "changes-requested" ? "delayed" : "registered"}">${reviewLabel(review)}</span></div>
         <div class="registration-review-meta"><div><span>Coach</span><strong>${escapeHtml(profile.coachName || "—")}</strong><small>${escapeHtml(profile.coachPhone || "—")}</small></div><div><span>Disciplina</span><strong>${escapeHtml(profile.discipline || "—")}</strong><small>${escapeHtml(profile.categoryName || categoryName(event, profile.categoryId) || "—")}</small></div><div><span>Pagamento</span><strong>${review.paymentStatus === "received" ? "Ricevuto" : "Da ricevere"}</strong><small>Conferma manuale della regia</small></div></div>
+        ${profile.duoCode ? `<p>DUO · ${partner ? "Secondo atleta" : "Referente"} · ${entry.duoPaired ? "Abbinato" : "In attesa"} · <code>${escapeHtml(profile.duoCode)}</code></p>` : ""}
         <div class="registration-checks">${fileState}</div>${event.competitionRules?.enabled ? `<div class="operational-form"><p class="wide">${escapeHtml(ScoreFlowRules.issues(event, profile, entry.createdAt || entry.created_at).join(" "))}</p>${(event.competitionRules.profile==='custom'?[]:[["video","Video: durata, ripresa e livello verificati"],["eligibility","Vittorie precedenti e requisiti verificati"],["duo","Entrambi i componenti del duo verificati"]]).map(([key,label]) => `<label><input type="checkbox" data-fac-check="${key}" ${review.facChecks?.[key] ? "checked" : ""}>${label}</label>`).join("")}</div>` : ""}
         <div class="registration-review-controls"><label>Categoria assegnata<select data-review-category>${categoryOptions}</select></label><label class="wide">Motivazione / comunicazione<input data-review-reason value="${escapeHtml(review.reason || "")}" placeholder="Obbligatoria in caso di correzione o cambio categoria"></label></div>
         ${review.requestedCategoryId && review.requestedCategoryId !== profile.categoryId ? `<p class="category-change-note">Categoria richiesta inizialmente: <strong>${escapeHtml(categoryName(event, review.requestedCategoryId))}</strong> → assegnata: <strong>${escapeHtml(categoryName(event, profile.categoryId))}</strong></p>` : ""}
@@ -1270,9 +1275,9 @@
           ${profile.attachments?.entryVideo ? `<button class="button mini ghost review-open-video" data-key="${escapeHtml(key)}">Apri video</button>` : ""}
           ${profile.attachments?.paymentReceipt ? `<button class="button mini ghost review-open-receipt" data-key="${escapeHtml(key)}">Apri contabile</button>` : ""}
           <button class="button mini ghost review-action" data-action="save-review" data-key="${escapeHtml(key)}">Salva categoria e note</button>
-          <button class="button mini ${review.videoStatus === "approved" ? "success" : "primary"} review-action" data-action="approve-video" data-key="${escapeHtml(key)}">${review.videoStatus === "approved" ? "Video approvato" : "Approva video"}</button>
+          ${partner ? "" : `<button class="button mini ${review.videoStatus === "approved" ? "success" : "primary"} review-action" data-action="approve-video" data-key="${escapeHtml(key)}" ${registrations.fac2027 && (!profile.attachments?.entryVideo || waitingForPartner || preRegistrationActive) ? "disabled" : ""}>${review.videoStatus === "approved" ? "Video approvato" : "Approva video"}</button>
           <button class="button mini warning review-action" data-action="request-video" data-key="${escapeHtml(key)}">Richiedi correzione</button>
-          <button class="button mini ghost review-action" data-action="${review.paymentStatus === "received" ? "mark-unpaid" : "mark-paid"}" data-key="${escapeHtml(key)}" ${registrations.fac2027 && review.paymentStatus !== "received" && (!profile.attachments?.paymentReceipt || review.videoStatus !== "approved" || review.status === "withdrawn") ? "disabled" : ""}>${review.paymentStatus === "received" ? "Annulla pagamento" : "Segna pagamento"}</button>
+          <button class="button mini ghost review-action" data-action="${review.paymentStatus === "received" ? "mark-unpaid" : "mark-paid"}" data-key="${escapeHtml(key)}" ${registrations.fac2027 && review.paymentStatus !== "received" && (!profile.attachments?.paymentReceipt || review.videoStatus !== "approved" || review.status === "withdrawn" || waitingForPartner) ? "disabled" : ""}>${review.paymentStatus === "received" ? "Annulla pagamento" : "Segna pagamento"}</button>`}
           <button class="button mini success review-action" data-action="approve-roster" data-key="${escapeHtml(key)}" ${complete && !synced && review.status !== "withdrawn" ? "" : "disabled"}>${synced ? "✓ Nel roster" : "Approva e aggiungi al roster"}</button>
           <button class="button mini danger review-action" data-action="${review.status === "withdrawn" ? "restore" : "withdraw"}" data-key="${escapeHtml(key)}">${review.status === "withdrawn" ? "Ripristina" : "Ritirato"}</button>
         </div>
@@ -1324,7 +1329,7 @@
       try {
         const updated = await reviewRegistration(organization, entry, action, { facChecks: Object.fromEntries($$("[data-fac-check]", card).map(input => [input.dataset.facCheck, input.checked])), reason, categoryId, categoryName: categoryName(event, categoryId), notificationId: button.dataset.notificationId || "" });
         if (action === "approve-roster") {
-          registrationToParticipant(event, { ...entry, ...updated, profile: updated.profile, athleteId: updated.athleteId });
+          registrationToParticipant(event, { ...entry, ...updated, fac2027: registrations.fac2027, profile: updated.profile, athleteId: updated.athleteId });
           event.participants.forEach((item, index) => { item.order = index + 1; });
           saveRuntime(organization);
         }
@@ -1366,11 +1371,12 @@
 
   function athleteRegistrationFiles(config, profile) {
     const attachments = profile.attachments || {};
+    const partner = config.fac2027 && profile.duoRole === "partner";
     const completing = config.phase === "registration" && profile.review?.videoStatus === "approved" && profile.review.status !== "withdrawn";
     const card = (kind, label, help, accept) => {
       const file = attachments[kind];
       const canUpload = config.fac2027
-        ? (config.phase === "pre-registration" && kind !== "paymentReceipt") || (completing && !file && ["music", "paymentReceipt"].includes(kind))
+        ? profile.review?.status !== "withdrawn" && ((config.phase === "pre-registration" && kind !== "paymentReceipt") || (completing && !file && ["music", "paymentReceipt"].includes(kind)))
         : ["pre-registration", "registration"].includes(config.phase);
       const duration = kind === "music" && file?.durationSeconds ? ` · durata ${formatDuration(file.durationSeconds)}` : "";
       return `<div class="registration-file-card" data-file-kind="${kind}">
@@ -1384,10 +1390,10 @@
       <div class="registration-photo-preview">${attachments.photo?.previewUrl ? `<img id="athletePortalPhoto" src="${attachments.photo.previewUrl}" alt="Foto atleta">` : `<div id="athletePortalPhotoPlaceholder">Foto atleta</div>`}</div>
       <div class="registration-file-list">
         ${card("photo", "Foto di riconoscimento", "JPG, PNG o WEBP · massimo 8 MB", "image/*")}
-        ${card("entryVideo", "Video entry", "Video · massimo 50 MB", "video/*")}
+        ${partner ? "" : card("entryVideo", "Video entry", "Video · massimo 50 MB", "video/*")}
         ${card("medicalCertificate", "Certificato medico agonistico", "PDF o immagine · massimo 15 MB", ".pdf,application/pdf,image/*")}
-        ${card("music", "Musica della performance", "File audio MP3 · massimo 50 MB", "audio/mpeg,audio/mp3,.mp3")}
-        ${config.fac2027 && (completing || attachments.paymentReceipt) ? card("paymentReceipt", "Contabile del bonifico", "PDF, JPG, PNG o WEBP · massimo 8 MB", "application/pdf,image/jpeg,image/png,image/webp") : ""}
+        ${partner ? "" : card("music", "Musica della performance", "File audio MP3 · massimo 50 MB", "audio/mpeg,audio/mp3,.mp3")}
+        ${config.fac2027 && !partner && (completing || attachments.paymentReceipt) ? card("paymentReceipt", "Contabile del bonifico", "PDF, JPG, PNG o WEBP · massimo 8 MB", "application/pdf,image/jpeg,image/png,image/webp") : ""}
       </div>`;
   }
 
@@ -1409,7 +1415,8 @@
       <label class="wide">Nome scuola / società *<input name="schoolName" required value="${value("schoolName")}"></label><label>Coach di riferimento *<input name="coachName" required value="${value("coachName")}"></label><label>Telefono coach *<input name="coachPhone" type="tel" required value="${value("coachPhone")}"></label>
       <div class="form-section-title wide"><span>${includeCredentials ? "4" : "3"}</span><div><strong>Dati di gara</strong><small>Questi dati alimentano direttamente il roster ScoreFlow.</small></div></div>
       <label>Disciplina *<select name="discipline" required><option value="">Seleziona</option>${disciplines.map(item => `<option value="${escapeHtml(item)}" ${profile.discipline === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select></label>
-      <label>Categoria *<select name="categoryId" required><option value="">Seleziona</option>${categories.map(item => `<option value="${escapeHtml(item.id)}" ${profile.categoryId === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
+      <label>Categoria *<select name="categoryId" required><option value="">Seleziona</option>${categories.map(item => `<option value="${escapeHtml(item.id)}" data-discipline="${escapeHtml(item.discipline || "")}" data-duo="${/^duo\b/i.test(item.name)}" ${profile.categoryId === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
+      ${config.fac2027 && !profile.duoCode ? '<label class="wide hidden" data-duo-code>Codice DUO del referente<input name="duoJoinCode" maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false"><small>Inserisci il codice ricevuto per unirti alla coreografia. Lascia vuoto se sei tu a creare il DUO.</small></label>' : ""}
       <label>Livello<input name="level" value="${value("level")}"></label><div class="readonly-duration"><span>Durata performance</span><strong>${detectedDuration ? formatDuration(detectedDuration) : "In attesa dell’MP3"}</strong><small>Calcolata automaticamente dal file musicale.</small></div>
       <label class="wide">Titolo coreografia<input name="choreographyTitle" value="${value("choreographyTitle")}"></label><label class="wide">Tema coreografia<textarea name="choreographyTheme" rows="3">${value("choreographyTheme")}</textarea></label>
       <label class="wide">Descrizione atleta / performance<textarea name="description" rows="3">${value("description")}</textarea></label><label class="wide">Richieste speciali<textarea name="specialRequests" rows="3">${value("specialRequests")}</textarea></label>
@@ -1426,10 +1433,31 @@
       address: data.get("address"), postalCode: data.get("postalCode"), city: data.get("city"), province: data.get("province"),
       schoolName: data.get("schoolName"), coachName: data.get("coachName"), coachPhone: data.get("coachPhone"), discipline: data.get("discipline"),
       categoryId, categoryName: config.event?.categories?.find(item => item.id === categoryId)?.name || "", level: data.get("level"),
+      ...(config.fac2027 ? { duoJoinCode: data.get("duoJoinCode") } : {}),
       performanceDuration: Number(attachments.music?.durationSeconds) || 0, choreographyTitle: data.get("choreographyTitle"), choreographyTheme: data.get("choreographyTheme"),
       description: data.get("description"), specialRequests: data.get("specialRequests"), privacyAccepted: data.get("privacyAccepted") === "on", rulesAccepted: data.get("rulesAccepted") === "on",
       attachments
     };
+  }
+
+  function bindFacCategories(form, config) {
+    if (!config.fac2027) return;
+    const { discipline, categoryId, duoJoinCode } = form.elements;
+    const refresh = () => {
+      for (const option of categoryId.options) {
+        option.hidden = Boolean(option.dataset.discipline && option.dataset.discipline !== discipline.value);
+        option.disabled = option.hidden;
+      }
+      if (categoryId.selectedOptions[0]?.hidden) categoryId.value = "";
+      const codeField = form.querySelector("[data-duo-code]");
+      if (!codeField) return;
+      const duo = categoryId.selectedOptions[0]?.dataset.duo === "true";
+      codeField.classList.toggle("hidden", !duo);
+      duoJoinCode.disabled = !duo;
+    };
+    discipline.addEventListener("change", refresh);
+    categoryId.addEventListener("change", refresh);
+    refresh();
   }
 
   function registrationSessionKey(tenantKey) { return `scoreflow.registration.session.${tenantKey}`; }
@@ -1573,17 +1601,28 @@
     const open = ["pre-registration", "registration"].includes(config.phase);
     const profileOpen = config.phase === "pre-registration";
     if (account) {
-      const isGroup = account.profile?.accountType === "group" && Array.isArray(account.profile.athletes);
-      const athletes = isGroup ? account.profile.athletes : [account.profile || {}];
+      const isGroup = account.profile?.accountType === "group";
+      const hasEntries = Array.isArray(account.profile?.athletes);
+      const athletes = hasEntries ? account.profile.athletes : [account.profile || {}];
       const selected = addingAthlete ? null : athletes.find(item => item.id === selectedAthleteId) || athletes[0];
-      const formProfile = selected || (isGroup ? { schoolName: account.profile.manager?.schoolName || "", coachName: account.profile.manager?.name || "", coachPhone: account.profile.manager?.phone || "" } : {});
+      const firstProfile = athletes[0] || {};
+      const { firstName, lastName, birthDate, birthPlace, gender, nationality, taxCode, phone, address, postalCode, city, province, schoolName, coachName, coachPhone } = firstProfile;
+      const formProfile = selected || (isGroup ? { schoolName: account.profile.manager?.schoolName || "", coachName: account.profile.manager?.name || "", coachPhone: account.profile.manager?.phone || "" }
+        : { firstName, lastName, birthDate, birthPlace, gender, nationality, taxCode, phone, address, postalCode, city, province, schoolName, coachName, coachPhone });
       const review = formProfile.review || {};
       const selectedForPayment = config.fac2027 && config.phase === "registration" && review.videoStatus === "approved" && review.status !== "withdrawn";
       const paymentConfirmed = review.paymentStatus === "received" && Boolean(formProfile.attachments?.paymentReceipt?.cloudPath);
       let registrationStatus = account.status === "registered" ? "iscritto" : "preiscritto";
       if (config.fac2027 && formProfile.attachments?.paymentReceipt) registrationStatus = paymentConfirmed ? "iscrizione confermata" : "contabile in verifica";
       if (review.status === "roster-approved") registrationStatus = "approvato nel roster";
+      const duo = formProfile.duoCode && (account.duoStates?.[formProfile.duoCode] || {});
+      const duoPartner = formProfile.duoRole === "partner";
+      if (duo && !duo.paired) registrationStatus = "DUO in attesa di abbinamento";
+      else if (duo?.paymentConfirmed) registrationStatus = "iscrizione confermata";
+      else if (duo?.receiptSubmitted) registrationStatus = "contabile in verifica";
+      else if (config.fac2027 && !(duo ? duo.videoSubmitted : formProfile.attachments?.entryVideo)) registrationStatus = "in attesa del video entry";
       if (review.status === "withdrawn") registrationStatus = "ritirato";
+      const duoPanel = duo ? `<section class="athlete-review-message"><strong>${duo.paired ? "DUO abbinato" : "Abbinamento DUO"}</strong><p>${duoPartner ? "Il referente carica video entry, MP3 e contabile. Carica la tua foto e il tuo certificato nella tua scheda." : "Condividi questo codice con il secondo atleta. Scegliete la stessa disciplina e categoria. Come referente carichi il video entry, l’MP3 e la contabile del DUO."}</p><code>${escapeHtml(formProfile.duoCode)}</code>${duoPartner ? "" : ' <button class="button mini ghost copy-duo-code" type="button">Copia codice</button>'}</section>` : "";
       const profileFields = athleteProfileFields(config, formProfile, false);
       const fields = config.fac2027 && !profileOpen
         ? `<fieldset class="athlete-registration-form registration-locked-fields wide" disabled>${profileFields}</fieldset>`
@@ -1592,12 +1631,17 @@
       const lockedMessage = config.fac2027
         ? '<strong>Per modificare i dati o sostituire un file scrivi a <a href="mailto:freestyleaerialcompetition@gmail.com">freestyleaerialcompetition@gmail.com</a>.</strong>'
         : open ? "<strong>I dati gara sono bloccati; puoi ancora caricare i documenti mancanti.</strong>" : "<strong>Il termine per le modifiche è scaduto.</strong>";
-      const groupPanel = isGroup ? `<article class="registration-card group-dashboard"><div class="registration-card-head"><div><p class="eyebrow">Account scuola / coach</p><h2>${escapeHtml(account.profile.manager?.schoolName || "Gestione gruppo")}</h2><p>${escapeHtml(account.email)} · ${athletes.length}${account.profile.manager?.plannedAthletes && account.profile.manager.plannedAthletes !== "custom" ? `/${escapeHtml(account.profile.manager.plannedAthletes)}` : ""} atleti inseriti</p></div><button class="button primary add-group-athlete" type="button" ${profileOpen ? "" : "disabled"}>+ Aggiungi atleta</button></div><div class="group-athlete-list">${athletes.map(item => `<button type="button" class="group-athlete-item ${selected?.id === item.id ? "active" : ""}" data-group-athlete="${escapeHtml(item.id)}"><span>${escapeHtml((item.firstName || "A").charAt(0))}</span><div><strong>${escapeHtml(`${item.firstName || "Nuovo"} ${item.lastName || "atleta"}`)}</strong><small>${escapeHtml(item.categoryName || "Categoria da completare")}</small></div><em>${({ submitted: "Da verificare", "video-approved": "Video approvato", "changes-requested": "Da correggere", "roster-approved": "Nel roster", withdrawn: "Ritirato" })[item.review?.status] || "Preiscrizione"}</em></button>`).join("")}</div></article>` : "";
+      const groupPanel = isGroup || config.fac2027 ? `<article class="registration-card group-dashboard"><div class="registration-card-head"><div><p class="eyebrow">${isGroup ? "Account scuola / coach" : "Account atleta"}</p><h2>${escapeHtml(isGroup ? account.profile.manager?.schoolName || "Gestione gruppo" : "Le tue coreografie")}</h2><p>${escapeHtml(account.email)} · ${athletes.length} ${isGroup ? "schede atleti" : "coreografie"}</p></div>${profileOpen ? `<button class="button primary add-group-athlete" type="button">${isGroup ? "+ Aggiungi atleta" : "+ Aggiungi coreografia"}</button>` : ""}</div><div class="group-athlete-list">${athletes.map(item => `<button type="button" class="group-athlete-item ${selected?.id === item.id ? "active" : ""}" data-group-athlete="${escapeHtml(item.id)}"><span>${escapeHtml((item.firstName || "A").charAt(0))}</span><div><strong>${escapeHtml(`${item.firstName || "Nuovo"} ${item.lastName || "atleta"}`)}</strong><small>${escapeHtml([item.discipline, item.categoryName || "Categoria da completare", item.choreographyTitle].filter(Boolean).join(" · "))}</small></div><em>${({ submitted: "Da verificare", "video-approved": "Video approvato", "changes-requested": "Da correggere", "roster-approved": "Nel roster", withdrawn: "Ritirato" })[item.review?.status] || "Preiscrizione"}</em></button>`).join("")}</div></article>` : "";
       const statusMessage = review.reason ? `<div class="athlete-review-message ${review.status === "changes-requested" ? "warning" : "success"}"><strong>${review.status === "changes-requested" ? "Richiesta della regia" : "Aggiornamento iscrizione"}</strong><p>${escapeHtml(review.reason)}</p></div>` : "";
       const athleteNotifications = (review.notifications || []).slice().reverse().map(notification => `<article class="athlete-notification"><span>${notification.deliveryStatus === "sent" ? "✓" : "•"}</span><div><strong>${escapeHtml(notification.subject || "Aggiornamento")}</strong><small>${new Date(notification.createdAt || Date.now()).toLocaleString("it-IT")}</small><p>${escapeHtml(notification.message || "").replace(/\n/g, "<br>")}</p></div></article>`).join("");
       const athleteCommunicationPanel = !addingAthlete && athleteNotifications ? `<section class="athlete-communications"><div><p class="eyebrow">Comunicazioni</p><h3>Messaggi della regia</h3></div>${athleteNotifications}</section>` : "";
-      content.innerHTML = `${groupPanel}<article class="registration-card"><div class="registration-card-head"><div><p class="eyebrow">${addingAthlete ? "Nuova scheda" : "Area riservata"}</p><h2>${addingAthlete ? "Aggiungi un atleta" : escapeHtml(`${formProfile.firstName || "Scheda"} ${formProfile.lastName || "atleta"}`)}</h2><p>${escapeHtml(account.email)} · stato: <strong>${registrationStatus}</strong></p></div><span class="state-badge ${review.status === "changes-requested" ? "delayed" : "completed"}">${addingAthlete ? "Nuovo" : review.videoStatus === "approved" ? "Video approvato" : "Credenziali verificate"}</span></div>${message ? `<div class="demo-message"><span>✓</span>${escapeHtml(message)}</div>` : ""}${statusMessage}${athleteCommunicationPanel}${paymentPanel}<form id="athleteProfileForm" class="athlete-registration-form">${fields}${addingAthlete ? "" : athleteRegistrationFiles(config, formProfile)}<div class="wide portal-actions"><button class="button primary" type="submit" ${profileOpen ? "" : "disabled"}>${addingAthlete ? "Salva nuovo atleta" : "Salva aggiornamenti"}</button>${addingAthlete ? '<button class="button ghost cancel-group-athlete" type="button">Annulla</button>' : ""}${profileOpen ? "" : lockedMessage}</div></form></article>`;
+      content.innerHTML = `${groupPanel}<article class="registration-card"><div class="registration-card-head"><div><p class="eyebrow">${addingAthlete ? "Nuova scheda" : "Area riservata"}</p><h2>${addingAthlete ? (isGroup ? "Aggiungi un atleta" : "Aggiungi una coreografia") : escapeHtml(`${formProfile.firstName || "Scheda"} ${formProfile.lastName || "atleta"}`)}</h2><p>${escapeHtml(account.email)} · stato: <strong>${registrationStatus}</strong></p></div><span class="state-badge ${review.status === "changes-requested" ? "delayed" : "completed"}">${addingAthlete ? "Nuovo" : review.videoStatus === "approved" ? "Video approvato" : "Credenziali verificate"}</span></div>${message ? `<div class="demo-message"><span>✓</span>${escapeHtml(message)}</div>` : ""}${statusMessage}${athleteCommunicationPanel}${duoPanel}${paymentPanel}<form id="athleteProfileForm" class="athlete-registration-form">${fields}${addingAthlete ? "" : athleteRegistrationFiles(config, formProfile)}<div class="wide portal-actions"><button class="button primary" type="submit" ${profileOpen ? "" : "disabled"}>${addingAthlete ? "Salva nuova scheda" : "Salva aggiornamenti"}</button>${addingAthlete ? '<button class="button ghost cancel-group-athlete" type="button">Annulla</button>' : ""}${profileOpen ? "" : lockedMessage}</div></form></article>`;
       $("#registrationLogout").classList.remove("hidden");
+      bindFacCategories($("#athleteProfileForm"), config);
+      $(".copy-duo-code", content)?.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(formProfile.duoCode); showToast("Codice DUO copiato."); }
+        catch { showToast("Puoi selezionare e copiare il codice mostrato nella scheda."); }
+      });
       $("#athleteProfileForm").addEventListener("submit", async event => {
         event.preventDefault(); const button = $("button[type=submit]", event.currentTarget); button.disabled = true;
         try {
@@ -1605,19 +1649,20 @@
           const result = await athleteApi("/api/athlete/profile", { method: "PUT", body: JSON.stringify({ action: addingAthlete ? "add" : "update", athleteId: selected?.id || "", profile: payloadProfile }) }, config.tenantKey);
           const savedAthletes = result.account.profile?.athletes || [];
           const savedId = addingAthlete ? savedAthletes[savedAthletes.length - 1]?.id : selected?.id;
-          renderAthletePortal(config, result.account, addingAthlete ? "Atleta aggiunto al gruppo." : "Scheda aggiornata e salvata correttamente.", savedId);
+          renderAthletePortal(config, result.account, addingAthlete ? "Nuova scheda aggiunta." : "Scheda aggiornata e salvata correttamente.", savedId);
         }
         catch (error) { showToast(error.message); button.disabled = false; }
       });
-      if (!addingAthlete) bindAthleteFileControls(config, account, formProfile, isGroup ? selected?.id : "");
+      if (!addingAthlete) bindAthleteFileControls(config, account, formProfile, hasEntries ? selected?.id : "");
       $$("[data-group-athlete]", content).forEach(button => button.addEventListener("click", () => renderAthletePortal(config, account, "", button.dataset.groupAthlete)));
       if ($(".add-group-athlete", content)) $(".add-group-athlete", content).addEventListener("click", () => renderAthletePortal(config, account, "", "", true));
       if ($(".cancel-group-athlete", content)) $(".cancel-group-athlete", content).addEventListener("click", () => renderAthletePortal(config, account, "", athletes[0]?.id));
       return;
     }
     $("#registrationLogout").classList.add("hidden");
-    content.innerHTML = `<div class="registration-entry-grid"><article class="registration-card"><p class="eyebrow">Hai già le credenziali?</p><h2>Accedi alla scheda</h2><form id="athleteLoginForm" class="operational-form"><label>Email<input name="email" type="email" required autocomplete="email"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><button class="button primary" type="submit">Accedi</button><p id="athleteLoginMessage" role="status" aria-live="polite"></p></form><button id="athleteForgotPassword" class="button ghost" type="button">${escapeHtml(athleteAccessCopy().forgot)}</button></article><article class="registration-card register-intro"><p class="eyebrow">Nuova preiscrizione</p><h2>${profileOpen ? "Crea la tua scheda" : "Preiscrizioni chiuse"}</h2><p>${escapeHtml(config.registration?.instructions || "")}</p>${profileOpen ? '<button class="button primary show-signup" type="button">Inizia la compilazione</button>' : open ? '<span class="state-badge delayed">Gli account esistenti possono completare i documenti</span>' : '<span class="state-badge delayed">Portale chiuso</span>'}</article></div><article id="signupCard" class="registration-card hidden"><div class="registration-card-head"><div><p class="eyebrow">Scegli il tipo di account</p><h2>Preiscrizione</h2></div><button class="button ghost hide-signup" type="button">Chiudi</button></div><div class="registration-type-choice"><button type="button" class="active" data-account-type="individual"><strong>Atleta singolo</strong><small>Una sola scheda personale</small></button><button type="button" data-account-type="group"><strong>Scuola / coach</strong><small>Gestisci più atleti con un accesso</small></button></div><label id="plannedAthletesWrap" class="planned-athletes hidden">Numero indicativo di atleti<select id="plannedAthletes"><option value="5">5 atleti</option><option value="10">10 atleti</option><option value="20">20 atleti</option><option value="custom">Da definire</option></select></label><form id="athleteSignupForm" class="athlete-registration-form" data-account-type="individual">${athleteProfileFields(config, {}, true)}<div class="wide portal-actions"><button class="button primary" type="submit">Crea credenziali e salva scheda</button></div></form></article>`;
+    content.innerHTML = `<div class="registration-entry-grid"><article class="registration-card"><p class="eyebrow">Hai già le credenziali?</p><h2>Accedi alla scheda</h2><form id="athleteLoginForm" class="operational-form"><label>Email<input name="email" type="email" required autocomplete="email"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><button class="button primary" type="submit">Accedi</button><p id="athleteLoginMessage" role="status" aria-live="polite"></p></form><button id="athleteForgotPassword" class="button ghost" type="button">${escapeHtml(athleteAccessCopy().forgot)}</button></article><article class="registration-card register-intro"><p class="eyebrow">Nuova preiscrizione</p><h2>${profileOpen ? "Crea la tua scheda" : "Preiscrizioni chiuse"}</h2><p>${escapeHtml(config.registration?.instructions || "")}</p>${profileOpen ? '<button class="button primary show-signup" type="button">Inizia la compilazione</button>' : open ? '<span class="state-badge delayed">Gli account esistenti possono completare i documenti</span>' : '<span class="state-badge delayed">Portale chiuso</span>'}</article></div><article id="signupCard" class="registration-card hidden"><div class="registration-card-head"><div><p class="eyebrow">Scegli il tipo di account</p><h2>Preiscrizione</h2></div><button class="button ghost hide-signup" type="button">Chiudi</button></div><div class="registration-type-choice"><button type="button" class="active" data-account-type="individual"><strong>Atleta singolo</strong><small>${config.fac2027 ? "Gestisci le tue coreografie" : "Una sola scheda personale"}</small></button><button type="button" data-account-type="group"><strong>Scuola / coach</strong><small>Gestisci più atleti con un accesso</small></button></div><label id="plannedAthletesWrap" class="planned-athletes hidden">Numero indicativo di atleti<select id="plannedAthletes"><option value="5">5 atleti</option><option value="10">10 atleti</option><option value="20">20 atleti</option><option value="custom">Da definire</option></select></label><form id="athleteSignupForm" class="athlete-registration-form" data-account-type="individual">${athleteProfileFields(config, {}, true)}<div class="wide portal-actions"><button class="button primary" type="submit">Crea credenziali e salva scheda</button></div></form></article>`;
     addAthletePasswordToggles(content);
+    bindFacCategories($("#athleteSignupForm"), config);
     $("#athleteForgotPassword").onclick = () => renderAthleteRecovery(config);
     $("#athleteLoginForm").addEventListener("submit", async event => {
       event.preventDefault(); const data = new FormData(event.currentTarget);
@@ -1661,6 +1706,11 @@
       .filter(value => value && Number.isFinite(Date.parse(value)))
       .map(value => dateFormat.format(new Date(value))))];
     $("#registrationDates").textContent = [config.event?.location, dateLabels.join(" – ")].filter(Boolean).join(" · ");
+    const counter = $("#fac2027Availability");
+    if (counter) {
+      counter.classList.toggle("hidden", !config.fac2027);
+      if (config.fac2027 && !counter.getAttribute("src")) counter.src = "/fac-2027-posti.html";
+    }
     updateRegistrationCountdown(config); registrationCountdownTimer = setInterval(() => updateRegistrationCountdown(config), 1000);
     let account = null;
     try { if (localStorage.getItem(registrationSessionKey(tenantKey))) account = (await athleteApi("/api/athlete/profile", {}, tenantKey)).account; } catch { localStorage.removeItem(registrationSessionKey(tenantKey)); }

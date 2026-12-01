@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Posti per le coreografie · FAC 2027</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; color: #fff8e9; }
+    body { margin: 0; padding: 8px; background: transparent; }
+    .slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-width: 760px; margin: auto; }
+    article { border: 1px solid #aa8747; background: #1c1817; border-radius: 12px; padding: .8rem .65rem; text-align: center; }
+    h2 { font-size: clamp(.85rem, 3.5vw, 1.15rem); margin: 0; }
+    p { margin: .25rem 0 0; font-size: .85rem; }
+    strong { display: block; color: #f3cb73; font-size: clamp(1rem, 4vw, 1.4rem); margin-top: .5rem; }
+    #status { text-align: center; }
+  </style>
+</head>
+<body>
+  <main aria-label="Disponibilità FAC 2027">
+    <div class="slots">
+      <article><h2>Cerchio aereo</h2><p>Sabato 17 aprile</p><strong id="cerchio">—</strong></article>
+      <article><h2>Tessuti aerei</h2><p>Domenica 18 aprile</p><strong id="tessuti">—</strong></article>
+    </div>
+    <p id="status" role="status">Verifica disponibilità…</p>
+  </main>
+  <script>
+    const slots = ['cerchio', 'tessuti'];
+    const status = document.getElementById('status');
+    const phaseLabels = {
+      disabled: 'Preiscrizioni in preparazione', scheduled: 'Prima dell’apertura delle preiscrizioni',
+      'pre-registration': 'Un posto per coreografia, anche in DUO', registration: 'Preiscrizioni terminate', closed: 'Preiscrizioni terminate'
+    };
+    async function refresh() {
+      try {
+        const response = await fetch('/api/fac-2027/availability', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        if (!response.ok) throw new Error('Disponibilità non raggiungibile');
+        const { places, phase } = await response.json();
+        for (const id of slots) {
+          const slot = places.find(place => place.discipline === id);
+          if (!Number.isInteger(slot?.remaining) || !Number.isInteger(slot?.capacity)) throw new Error('Disponibilità incompleta');
+          document.getElementById(id).textContent = ['closed', 'registration'].includes(phase) ? 'Preiscrizioni chiuse'
+            : slot.remaining === 0 ? 'Posti esauriti' : `${slot.remaining} posti su ${slot.capacity}`;
+        }
+        if (status.textContent !== phaseLabels[phase]) status.textContent = phaseLabels[phase] || '';
+      } catch {
+        for (const id of slots) document.getElementById(id).textContent = '—';
+        status.textContent = 'Disponibilità in aggiornamento';
+      } finally {
+        setTimeout(refresh, 30000);
+      }
+    }
+    refresh();
+  </script>
+</body>
+</html>

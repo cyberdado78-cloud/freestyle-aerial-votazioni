@@ -18,6 +18,7 @@ const registrationTable = 'scoreflow_athlete_accounts';
 const registrationSessionTable = 'scoreflow_athlete_sessions';
 const licenseTable = 'scoreflow_license_codes';
 const storageBucket = 'scoreflow-files';
+const fac2027Tenant = 'freestyle-academy-asd-cc67c735';
 const allowedRoles = new Set(['judge', 'presenter', 'control', 'staff', 'public']);
 const supportedLanguages = new Set(['it', 'en', 'fr', 'es']);
 const normalizeLanguage = value => supportedLanguages.has(String(value || '').slice(0, 2).toLowerCase()) ? String(value).slice(0, 2).toLowerCase() : 'it';
@@ -149,6 +150,7 @@ function cleanProfile(value = {}) {
     postalCode: text('postalCode', 20), city: text('city', 100), province: text('province', 80),
     schoolName: text('schoolName', 180), coachName: text('coachName', 140), coachPhone: text('coachPhone', 40),
     discipline: text('discipline', 140), categoryId: text('categoryId', 140), categoryName: text('categoryName', 180),
+    ...(value.duoCode && ['lead', 'partner'].includes(value.duoRole) ? { duoCode: text('duoCode', 32), duoRole: value.duoRole, duoCategoryId: text('duoCategoryId', 140) } : {}),
     level: text('level', 100), choreographyTitle: text('choreographyTitle', 180),
     choreographyTheme: text('choreographyTheme', 1500), description: text('description', 1500),
     specialRequests: text('specialRequests', 1000), performanceDuration: musicDuration,
@@ -396,6 +398,8 @@ async function handleEmailSettings(request, response, requestUrl, route) {
 
 function cleanAthleteSubmission(value = {}) {
   const profile = cleanProfile(value);
+  delete profile.duoCode; delete profile.duoRole; delete profile.duoCategoryId;
+  profile.duoJoinCode = String(value.duoJoinCode || '').trim().toLowerCase();
   profile.registeredAt = new Date().toISOString();
   profile.attachments = {};
   profile.performanceDuration = 0;
@@ -409,7 +413,7 @@ function cleanAccountProfile(value = {}, { fromAthlete = false } = {}) {
   const manager = value.manager && typeof value.manager === 'object' ? value.manager : {};
   const athletes = (Array.isArray(value.athletes) ? value.athletes : []).slice(0, 100).map(clean);
   return {
-    accountType: 'group',
+    accountType: value.accountType === 'individual-entries' ? 'individual-entries' : 'group',
     manager: {
       name: String(manager.name || '').trim().slice(0, 140),
       schoolName: String(manager.schoolName || '').trim().slice(0, 180),
@@ -422,7 +426,7 @@ function cleanAccountProfile(value = {}, { fromAthlete = false } = {}) {
 }
 
 function accountAthletes(profile = {}) {
-  return profile.accountType === 'group' && Array.isArray(profile.athletes) ? profile.athletes : [profile];
+  return Array.isArray(profile.athletes) ? profile.athletes : [profile];
 }
 
 function findAccountAthlete(profile, athleteId = '') {
@@ -431,18 +435,89 @@ function findAccountAthlete(profile, athleteId = '') {
 }
 
 function replaceAccountAthlete(profile, athlete) {
-  if (profile.accountType !== 'group' || !Array.isArray(profile.athletes)) return athlete;
+  if (!Array.isArray(profile.athletes)) return athlete;
   return { ...profile, athletes: profile.athletes.map(item => item.id === athlete.id ? athlete : item) };
 }
 
 function isFac2027(tenantKey, event) {
-  return tenantKey === 'freestyle-academy-asd-cc67c735'
+  return tenantKey === fac2027Tenant
     && String(event?.startsAt).slice(0, 10) === '2027-04-17'
     && String(event?.endsAt).slice(0, 10) === '2027-04-18';
 }
 
+async function facDuo(supabase, eventId, code) {
+  const { data, error } = await supabase.rpc('scoreflow_fac2027_duo', { event_key: eventId, duo_code: code });
+  if (error) throw databaseError(error);
+  return (data || []).filter(entry => entry.profile.review?.status !== 'withdrawn');
+}
+
+async function facAvailability(supabase, eventId) {
+  const { data, error } = await supabase.rpc('scoreflow_fac2027_availability', { event_key: eventId });
+  if (error) throw databaseError(error);
+  return (data || []).map(({ discipline, booked, capacity }) => ({ discipline, capacity, remaining: Math.max(0, capacity - booked) }));
+}
+
+async function prepareFacAthlete(supabase, event, profile, existing) {
+  const joinCode = profile.duoJoinCode;
+  delete profile.duoJoinCode;
+  const category = event.categories?.find(item => item.id === profile.categoryId);
+  const discipline = event.disciplines?.find(item => item === profile.discipline);
+  if (!category || !discipline || !/^(cerchio|tessuti)( aere[oi])?$/i.test(discipline)
+    || (category.discipline && category.discipline !== discipline)) {
+    throw accountFailure('Seleziona una disciplina e una categoria previste dalla FAC.', 400, 'invalid-category');
+  }
+  profile.categoryName = category.name;
+  if (!existing) {
+    const key = discipline.toLowerCase().split(' ')[0];
+    const available = (await facAvailability(supabase, event.id)).some(place => place.discipline === key && place.remaining > 0);
+    if (!available) throw accountFailure('I posti per le coreografie di questa disciplina sono esauriti.', 409, 'fac-capacity');
+    profile.id = crypto.randomUUID();
+  }
+  if (existing?.duoCode) {
+    if (existing.discipline !== discipline || existing.categoryId !== category.id || (joinCode && joinCode !== existing.duoCode)) {
+      throw accountFailure('Per cambiare disciplina, categoria o abbinamento DUO contatta l’organizzazione.', 409, 'duo-locked');
+    }
+    Object.assign(profile, { duoCode: existing.duoCode, duoRole: existing.duoRole, duoCategoryId: existing.duoCategoryId });
+    return;
+  }
+  const isDuo = /^duo\b/i.test(category.name);
+  if (!isDuo && joinCode) throw accountFailure('Il codice DUO è valido soltanto per una categoria DUO.', 400, 'invalid-duo');
+  if (!isDuo) return;
+  if (!joinCode) {
+    Object.assign(profile, { duoCode: crypto.randomBytes(12).toString('hex'), duoRole: 'lead', duoCategoryId: category.id });
+    return;
+  }
+  if (!/^[a-f0-9]{24}$/.test(joinCode)) throw accountFailure('Il codice DUO deve avere 24 caratteri.', 400, 'invalid-duo');
+  const members = await facDuo(supabase, event.id, joinCode);
+  const lead = members.find(entry => entry.profile.duoRole === 'lead')?.profile;
+  if (!lead || members.length !== 1 || lead.discipline !== discipline || lead.duoCategoryId !== category.id) {
+    throw accountFailure('Codice DUO non disponibile per questa disciplina e categoria.', 409, 'invalid-duo');
+  }
+  Object.assign(profile, { duoCode: joinCode, duoRole: 'partner', duoCategoryId: category.id });
+}
+
+async function presentAthleteAccount(supabase, account, tenantKey) {
+  if (tenantKey !== fac2027Tenant) return account;
+  const codes = [...new Set(accountAthletes(account.profile).map(item => item.duoCode).filter(Boolean))];
+  account.duoStates = Object.fromEntries(await Promise.all(codes.map(async code => {
+    const members = await facDuo(supabase, account.event_id, code);
+    const lead = members.find(entry => entry.profile.duoRole === 'lead')?.profile;
+    return [code, { paired: members.length === 2, videoSubmitted: Boolean(lead?.attachments?.entryVideo?.cloudPath),
+      videoApproved: lead?.review?.videoStatus === 'approved', receiptSubmitted: Boolean(lead?.attachments?.paymentReceipt?.cloudPath),
+      paymentConfirmed: Boolean(lead && registrationPaymentConfirmed(lead, true)) }];
+  })));
+  return account;
+}
+
 function registrationPaymentConfirmed(profile, fac2027) {
   return profile.review?.paymentStatus === 'received' && (!fac2027 || Boolean(profile.attachments?.paymentReceipt?.cloudPath));
+}
+
+function duoPartnerMissing(lead, partner) {
+  if (!lead.duoCode) return [];
+  if (!partner) return ['preiscrizione del secondo atleta'];
+  return [!partner.attachments?.photo && 'foto del secondo atleta',
+    !partner.attachments?.medicalCertificate && 'certificato del secondo atleta'].filter(Boolean);
 }
 
 function registrationCompleteness(profile, fac2027 = false) {
@@ -475,6 +550,7 @@ function canUploadAthleteFile(event, tenantKey, profile, kind) {
   if (!isFac2027(tenantKey, event)) {
     return kind !== 'paymentReceipt' && ['pre-registration', 'registration'].includes(phase);
   }
+  if (profile.review?.status === 'withdrawn' || (profile.duoRole === 'partner' && ['entryVideo', 'music', 'paymentReceipt'].includes(kind))) return false;
   if (phase === 'pre-registration') return kind !== 'paymentReceipt';
   return phase === 'registration' && profile.review?.videoStatus === 'approved'
     && profile.review.status !== 'withdrawn' && ['music', 'paymentReceipt'].includes(kind)
@@ -1018,6 +1094,17 @@ async function handleApi(request, response, requestUrl) {
     return true;
   }
 
+  if (requestUrl.pathname === '/api/fac-2027/availability' && request.method === 'GET') {
+    if (!databaseConfigured) { sendJson(response, 503, { error: 'database-not-configured' }); return true; }
+    const supabase = getSupabase();
+    const row = await readTenant(supabase, fac2027Tenant, 'state_json');
+    const event = stateFromRow(row?.state_json).events?.find(item => isFac2027(fac2027Tenant, item));
+    if (!event) { sendJson(response, 404, { error: 'event-not-found' }); return true; }
+    const places = await facAvailability(supabase, event.id);
+    sendJson(response, 200, { phase: registrationPhase(event.registration), places });
+    return true;
+  }
+
   if (['/api/athlete/recover', '/api/athlete/reset'].includes(requestUrl.pathname) && request.method === 'POST') {
     safeAccountMutation(request);
     if (!databaseConfigured) throw accountFailure('Servizio non disponibile.', 503);
@@ -1080,12 +1167,15 @@ async function handleApi(request, response, requestUrl) {
     if (!athletes.length || athletes.some(item => !item.firstName || !item.lastName || !item.schoolName || !item.coachName || !item.coachPhone || !item.discipline || !item.categoryId || !item.privacyAccepted)) {
       sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori, inclusi scuola, coach e telefono coach.' }); return true;
     }
+    if (isFac2027(tenantKey, event)) {
+      for (const athlete of athletes) await prepareFacAthlete(supabase, event, athlete);
+    } else for (const athlete of athletes) delete athlete.duoJoinCode;
     const now = new Date().toISOString();
     const encodedPassword = passwordHash(password);
     const { data: account, error } = await supabase.from(registrationTable).insert({
       tenant_key: tenantKey, event_id: event.id, email, password_hash: encodedPassword, profile_json: profile,
       status: phase === 'pre-registration' ? 'pre-registered' : 'registered', created_at: now, updated_at: now
-    }).select('id,status,created_at,updated_at').single();
+    }).select('id,event_id,status,created_at,updated_at').single();
     if (error) {
       if (error.code === '23505') { sendJson(response, 409, { error: 'email-exists', message: 'Esiste già una scheda con questa email. Accedi con le tue credenziali.' }); return true; }
       throw databaseError(error);
@@ -1094,7 +1184,7 @@ async function handleApi(request, response, requestUrl) {
     const expiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
     const { error: sessionError } = await supabase.from(registrationSessionTable).insert({ account_id: account.id, tenant_key: tenantKey, event_id: event.id, token_hash: hashSecret(token), expires_at: expiresAt });
     if (sessionError) throw databaseError(sessionError);
-    sendJson(response, 201, { token, expiresAt, account: { ...account, email, profile } });
+    sendJson(response, 201, { token, expiresAt, account: await presentAthleteAccount(supabase, { ...account, email, profile }, tenantKey) });
     return true;
   }
 
@@ -1115,7 +1205,7 @@ async function handleApi(request, response, requestUrl) {
     if (sessionError) throw databaseError(sessionError);
     delete account.password_hash;
     account.profile = account.profile_json; delete account.profile_json;
-    sendJson(response, 200, { token, expiresAt, account });
+    sendJson(response, 200, { token, expiresAt, account: await presentAthleteAccount(supabase, account, tenantKey) });
     return true;
   }
 
@@ -1187,7 +1277,7 @@ async function handleApi(request, response, requestUrl) {
     if (!updated) { sendJson(response, 409, { error: 'registration-changed', message: 'La scheda è stata aggiornata. Ricarica la pagina e riprova.' }); return true; }
     const { data: signed } = await supabase.storage.from(storageBucket).createSignedUrl(storagePath, 3600);
     updated.profile = updated.profile_json; delete updated.profile_json;
-    sendJson(response, 201, { account: updated, attachment: profile.attachments[kind], url: signed?.signedUrl || null });
+    sendJson(response, 201, { account: await presentAthleteAccount(supabase, updated, session.tenant_key), attachment: profile.attachments[kind], url: signed?.signedUrl || null });
     return true;
   }
 
@@ -1199,7 +1289,7 @@ async function handleApi(request, response, requestUrl) {
     const { data: account, error } = await supabase.from(registrationTable).select('id,event_id,email,profile_json,status,created_at,updated_at').eq('id', session.account_id).maybeSingle();
     if (error) throw databaseError(error);
     if (!account) { sendJson(response, 404, { error: 'account-not-found' }); return true; }
-    if (request.method === 'GET') { account.profile = account.profile_json; delete account.profile_json; sendJson(response, 200, { account }); return true; }
+    if (request.method === 'GET') { account.profile = account.profile_json; delete account.profile_json; sendJson(response, 200, { account: await presentAthleteAccount(supabase, account, session.tenant_key) }); return true; }
     await assertTrialWritable(supabase,session.tenant_key);
     const tenant = await readTenant(supabase, session.tenant_key, 'state_json');
     const event = tenant && stateFromRow(tenant.state_json).events?.find(item => item.id === session.event_id);
@@ -1209,35 +1299,36 @@ async function handleApi(request, response, requestUrl) {
     const accountProfile = cleanAccountProfile(account.profile_json || {});
     const profile = cleanAthleteSubmission(body.profile);
     if (!profile.firstName || !profile.lastName || !profile.schoolName || !profile.coachName || !profile.coachPhone || !profile.discipline || !profile.categoryId || !profile.privacyAccepted) { sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori.' }); return true; }
-    let savedProfile;
-    if (accountProfile.accountType === 'group') {
-      const action = String(body.action || 'update');
-      if (action === 'add') savedProfile = { ...accountProfile, athletes: [...accountProfile.athletes, profile] };
-      else {
-        const athleteId = String(body.athleteId || profile.id || '');
-        const existing = findAccountAthlete(accountProfile, athleteId);
-        if (!existing) { sendJson(response, 404, { error: 'athlete-not-found', message: 'Atleta non trovato.' }); return true; }
-        if (existing.review?.rosterSyncedAt && phase !== 'pre-registration') { sendJson(response, 403, { error: 'roster-profile-locked', message: 'L’atleta è già nel roster: dopo la chiusura delle preiscrizioni i dati di gara possono essere modificati soltanto dalla regia.' }); return true; }
-        profile.id = existing.id;
-        profile.registeredAt = existing.registeredAt || account.created_at;
-        profile.attachments = existing.attachments || profile.attachments;
-        profile.performanceDuration = Math.round(Number(profile.attachments.music?.durationSeconds) || 0);
-        profile.review = existing.review || profile.review;
-        savedProfile = replaceAccountAthlete(accountProfile, profile);
-      }
-    } else {
-      if (accountProfile.review?.rosterSyncedAt && phase !== 'pre-registration') { sendJson(response, 403, { error: 'roster-profile-locked', message: 'L’atleta è già nel roster: dopo la chiusura delle preiscrizioni i dati di gara possono essere modificati soltanto dalla regia.' }); return true; }
-      profile.id = accountProfile.id || profile.id;
-      profile.registeredAt = accountProfile.registeredAt || account.created_at;
-      profile.attachments = accountProfile.attachments || profile.attachments;
-      profile.performanceDuration = Math.round(Number(profile.attachments.music?.durationSeconds) || 0);
-      profile.review = accountProfile.review || profile.review;
-      savedProfile = profile;
+    const fac2027 = isFac2027(session.tenant_key, event);
+    const adding = body.action === 'add' && (fac2027 || Array.isArray(accountProfile.athletes));
+    const existing = adding ? null : findAccountAthlete(accountProfile, Array.isArray(accountProfile.athletes) ? String(body.athleteId || profile.id) : '');
+    if (!adding && !existing) { sendJson(response, 404, { error: 'athlete-not-found', message: 'Scheda non trovata.' }); return true; }
+    if (fac2027 && ['withdrawn', 'roster-approved'].includes(existing?.review?.status)) {
+      throw accountFailure('Questa scheda è bloccata. Contatta la regia per eventuali correzioni.', 409);
     }
-    const { data: updated, error: updateError } = await supabase.from(registrationTable).update({ profile_json: savedProfile, updated_at: new Date().toISOString() }).eq('id', account.id).select('id,event_id,email,profile_json,status,created_at,updated_at').single();
+    if (fac2027) await prepareFacAthlete(supabase, event, profile, existing);
+    else delete profile.duoJoinCode;
+    let savedProfile;
+    if (adding) {
+      const athletes = accountAthletes(accountProfile);
+      if (athletes.length >= 100) throw accountFailure('Limite di schede per account raggiunto.', 409);
+      savedProfile = Array.isArray(accountProfile.athletes) ? { ...accountProfile, athletes: [...athletes, profile] }
+        : { accountType: 'individual-entries', athletes: [...athletes, profile] };
+    } else {
+      profile.id = existing.id || profile.id;
+      profile.registeredAt = existing.registeredAt || account.created_at;
+      profile.attachments = existing.attachments || profile.attachments;
+      profile.performanceDuration = Math.round(Number(profile.attachments.music?.durationSeconds) || 0);
+      if (!fac2027 || (profile.categoryId === existing.categoryId && profile.discipline === existing.discipline)) profile.review = existing.review || profile.review;
+      savedProfile = replaceAccountAthlete(accountProfile, profile);
+    }
+    let update = supabase.from(registrationTable).update({ profile_json: savedProfile, updated_at: new Date().toISOString() }).eq('id', account.id);
+    if (fac2027) update = update.eq('updated_at', account.updated_at);
+    const { data: updated, error: updateError } = await update.select('id,event_id,email,profile_json,status,created_at,updated_at').maybeSingle();
     if (updateError) throw databaseError(updateError);
+    if (!updated) throw accountFailure('La scheda è stata aggiornata. Ricarica la pagina e riprova.', 409, 'registration-changed');
     updated.profile = updated.profile_json; delete updated.profile_json;
-    sendJson(response, 200, { account: updated });
+    sendJson(response, 200, { account: await presentAthleteAccount(supabase, updated, session.tenant_key) });
     return true;
   }
 
@@ -1247,14 +1338,14 @@ async function handleApi(request, response, requestUrl) {
     const auth = await authenticatedTenant(request, response, adminRoute.tenantKey);
     if (!auth) return true;
     const eventId = String(requestUrl.searchParams.get('eventId') || '');
-    const tenant = adminRoute.tenantKey === 'freestyle-academy-asd-cc67c735'
+    const tenant = adminRoute.tenantKey === fac2027Tenant
       ? await readTenant(auth.supabase, adminRoute.tenantKey, 'state_json') : null;
     const fac2027 = isFac2027(adminRoute.tenantKey, stateFromRow(tenant?.state_json)?.events?.find(event => event.id === eventId));
     const { data, error } = await auth.supabase.from(registrationTable).select('id,event_id,email,profile_json,status,created_at,updated_at').eq('tenant_key', adminRoute.tenantKey).eq('event_id', eventId).order('created_at', { ascending: true });
     if (error) throw databaseError(error);
     const registrations = (data || []).flatMap(item => {
       const accountProfile = cleanAccountProfile(item.profile_json || {});
-      if (accountProfile.accountType !== 'group' && !item.profile_json?.id) accountProfile.id = `legacy-${item.id}`;
+      if (!Array.isArray(accountProfile.athletes) && !item.profile_json?.id) accountProfile.id = `legacy-${item.id}`;
       return accountAthletes(accountProfile).map(profile => ({
         id: item.id,
         athleteId: profile.id,
@@ -1269,6 +1360,25 @@ async function handleApi(request, response, requestUrl) {
         updated_at: item.updated_at
       }));
     });
+    if (fac2027) {
+      const active = registrations.filter(entry => entry.profile.duoCode && entry.profile.review.status !== 'withdrawn');
+      const pairs = new Map();
+      for (const entry of active) {
+        const code = entry.profile.duoCode;
+        const pair = pairs.get(code) || {};
+        pair[entry.profile.duoRole] = entry.profile;
+        pairs.set(code, pair);
+      }
+      for (const entry of registrations.filter(item => item.profile.duoCode)) {
+        const pair = pairs.get(entry.profile.duoCode) || {};
+        entry.duoPaired = Boolean(pair.lead && pair.partner);
+        if (entry.profile.duoRole === 'lead') {
+          entry.completeness.missing.push(...duoPartnerMissing(entry.profile, pair.partner));
+          entry.completeness.complete = entry.completeness.missing.length === 0;
+        } else entry.completeness = { complete: false, missing: ['La regia approva la coreografia dalla scheda del referente DUO'] };
+        if (entry.duoPaired && registrationPaymentConfirmed(pair.lead, true)) entry.status = 'registered';
+      }
+    }
     sendJson(response, 200, { registrations, fac2027 });
     return true;
   }
@@ -1286,7 +1396,7 @@ async function handleApi(request, response, requestUrl) {
     if (error) throw databaseError(error);
     if (!row) { sendJson(response, 404, { error: 'registration-not-found', message: 'Iscrizione non trovata.' }); return true; }
     const accountProfile = cleanAccountProfile(row.profile_json || {});
-    if (accountProfile.accountType !== 'group' && !row.profile_json?.id) accountProfile.id = `legacy-${row.id}`;
+    if (!Array.isArray(accountProfile.athletes) && !row.profile_json?.id) accountProfile.id = `legacy-${row.id}`;
     const profile = findAccountAthlete(accountProfile, athleteId);
     if (!profile) { sendJson(response, 404, { error: 'athlete-not-found', message: 'Atleta non trovato.' }); return true; }
     const now = new Date().toISOString();
@@ -1310,12 +1420,29 @@ async function handleApi(request, response, requestUrl) {
     const tenantState = stateFromRow(tenant?.state_json);
     const event = (tenantState.events || []).find(item => item.id === row.event_id) || tenantState.events?.[0] || {};
     const fac2027 = isFac2027(adminRoute.tenantKey, event);
+    const sharedActions = ['approve-video', 'request-video', 'mark-paid', 'mark-unpaid', 'approve-roster'];
+    if (fac2027 && profile.duoRole === 'partner' && sharedActions.includes(action)) {
+      throw accountFailure('Esegui questa operazione dalla scheda del referente DUO.', 409, 'duo-lead-required');
+    }
+    const partner = fac2027 && profile.duoRole === 'lead' && sharedActions.includes(action)
+      ? (await facDuo(auth.supabase, event.id, profile.duoCode)).find(entry => entry.profile.duoRole === 'partner')?.profile : null;
+    if (fac2027 && profile.duoRole === 'lead' && ['approve-video', 'mark-paid', 'approve-roster'].includes(action) && !partner) {
+      throw accountFailure('Manca la scheda del secondo atleta del DUO.', 409, 'duo-incomplete');
+    }
+    if (fac2027 && action === 'approve-video' && !profile.attachments?.entryVideo?.cloudPath) {
+      throw accountFailure('Carica il video entry prima di approvarlo.', 409, 'video-required');
+    }
+    if (fac2027 && action === 'approve-video' && registrationPhase(event.registration) === 'pre-registration') {
+      throw accountFailure('Conferma la selezione dopo la chiusura delle preiscrizioni.', 409, 'pre-registration-open');
+    }
     if (fac2027 && action === 'mark-paid' && (!profile.attachments?.paymentReceipt?.cloudPath || review.videoStatus !== 'approved' || review.status === 'withdrawn')) {
       sendJson(response, 409, { error: 'payment-receipt-required', message: 'Per confermare il pagamento servono un video approvato e la contabile del bonifico.' }); return true;
     }
     if (body.facChecks && event.competitionRules?.enabled) review.facChecks = { video: body.facChecks.video === true, eligibility: body.facChecks.eligibility === true, duo: body.facChecks.duo === true };
     const completeness = registrationCompleteness(profile, fac2027);
     if (action === 'approve-roster') {
+      completeness.missing.push(...duoPartnerMissing(profile, partner));
+      completeness.complete = completeness.missing.length === 0;
       const ruleErrors = CompetitionRules.issues(event, profile, row.created_at);
       if (ruleErrors.length) { sendJson(response, 409, { error: 'competition-rules', message: ruleErrors.join(' ') }); return true; }
       if (!completeness.complete) { sendJson(response, 409, { error: 'registration-incomplete', message: `Pratica incompleta: mancano ${completeness.missing.join(', ')}.` }); return true; }
@@ -1341,7 +1468,8 @@ async function handleApi(request, response, requestUrl) {
     const savedProfile = replaceAccountAthlete(accountProfile, profile);
     const { data: updated, error: updateError } = await auth.supabase.from(registrationTable).update({ profile_json: savedProfile, updated_at: now }).eq('id', row.id).select('id,email,updated_at').single();
     if (updateError) throw databaseError(updateError);
-    sendJson(response, 200, { registration: { ...updated, athleteId: profile.id, profile, completeness: registrationCompleteness(profile, fac2027) }, emailConfigured: Boolean(transport) });
+    const partnerName = action === 'approve-roster' && partner ? `${partner.firstName} ${partner.lastName}`.trim() : '';
+    sendJson(response, 200, { registration: { ...updated, athleteId: profile.id, profile, partnerName, completeness }, emailConfigured: Boolean(transport) });
     return true;
   }
 
@@ -1622,7 +1750,7 @@ function resolvePublicFile(urlPath) {
 
   if(decodedPath.split('/').includes('..')) return null;
   if(decodedPath.startsWith('/scripts/') && !['/scripts/i18n.js','/scripts/jury-workflow.js','/scripts/competition-rules.js','/scripts/regulation-import.js'].includes(decodedPath)) return null;
-  if (!['/', '/index.html', '/app.js', '/styles.css', '/display.html', '/esempio-partecipanti.csv', '/favicon.ico'].includes(decodedPath) && !/^\/(assets|scripts)\/[a-zA-Z0-9_./-]+$/.test(decodedPath)) return null;
+  if (!['/', '/index.html', '/app.js', '/styles.css', '/display.html', '/fac-2027-posti.html', '/esempio-partecipanti.csv', '/favicon.ico'].includes(decodedPath) && !/^\/(assets|scripts)\/[a-zA-Z0-9_./-]+$/.test(decodedPath)) return null;
   const relativePath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
   const requestedPath = path.resolve(publicRoot, relativePath);
   const relativeToRoot = path.relative(publicRoot, requestedPath);
@@ -1644,7 +1772,7 @@ const server = http.createServer(async (request, response) => {
     if (!response.headersSent) {
       if(String(error.message || '').includes('scoreflow:')) {
         const code=String(error.message).match(/scoreflow:([a-z-]+)/)?.[1] || 'trial-limit';
-        const messages={'license-expired':'La licenza è scaduta. Rinnova per modificare i dati.','trial-expired':'La prova è terminata. Puoi consultare ed esportare i dati.','limit-athletes':'La prova include al massimo 6 atleti complessivi tra roster e iscrizioni.','limit-categories':'La prova include al massimo 2 categorie.','limit-judges':'La prova include al massimo 3 giudici.','limit-events':'La prova include un solo evento.','event-immutable':'Mantieni lo stesso evento durante la prova.','feature-public-voting':'Il voto pubblico richiede una licenza completa.','organization-exists':'Questo account ha già una società. Accedi per riaprirla.'};
+        const messages={'license-expired':'La licenza è scaduta. Rinnova per modificare i dati.','trial-expired':'La prova è terminata. Puoi consultare ed esportare i dati.','limit-athletes':'La prova include al massimo 6 atleti complessivi tra roster e iscrizioni.','limit-categories':'La prova include al massimo 2 categorie.','limit-judges':'La prova include al massimo 3 giudici.','limit-events':'La prova include un solo evento.','event-immutable':'Mantieni lo stesso evento durante la prova.','feature-public-voting':'Il voto pubblico richiede una licenza completa.','organization-exists':'Questo account ha già una società. Accedi per riaprirla.','invalid-duo':'Il DUO deve avere due atleti distinti e la stessa disciplina e categoria. Verifica il codice con il referente.','fac-capacity':'I posti per le coreografie di questa disciplina sono esauriti.'};
         sendJson(response,409,{error:code,message:messages[code] || 'Operazione oltre i limiti della prova.'});return;
       }
       sendJson(

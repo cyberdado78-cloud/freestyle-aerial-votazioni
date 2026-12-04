@@ -1,3 +1,21 @@
+# ScoreFlow 3.6.3 — Apertura preiscrizioni FAC 2027
+
+## Preparazione operativa
+
+- Apertura programmata per lunedì 11 gennaio 2027 alle 09:00 (Europe/Rome).
+- Chiusura automatica l’8 marzo 2027 alle 23:59, o prima al raggiungimento di 80 coreografie per il cerchio e 120 per i tessuti.
+- Il posto è riservato soltanto quando la scheda è stata inviata e il video entry è stato caricato correttamente.
+- Il portale distingue chiaramente “posto non ancora riservato”, “posto riservato · video da verificare” e “video approvato”.
+- Gli errori di capienza e di abbinamento DUO sono restituiti con messaggi comprensibili, senza lasciare file orfani.
+- Il DUO continua a occupare un solo posto, ma entrambi gli atleti devono completare la propria scheda.
+
+## Verifica
+
+- Aggiunta regressione dedicata a orari, capienze, regola del video entry, DUO e messaggi di conflitto.
+- Nessuna nuova tabella o migrazione richiesta: la protezione concorrente è già attiva su Supabase.
+
+---
+
 # ScoreFlow 3.6.2 — Regolamento FAC 2027 definitivo
 
 ## Allineamento

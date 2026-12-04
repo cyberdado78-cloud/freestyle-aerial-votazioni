@@ -13,6 +13,8 @@
     p { margin: .25rem 0 0; font-size: .85rem; }
     strong { display: block; color: #f3cb73; font-size: clamp(1rem, 4vw, 1.4rem); margin-top: .5rem; }
     #status { text-align: center; }
+    .reservation-note { max-width: 720px; margin: 10px auto 0; border-left: 3px solid #f3cb73; padding: .65rem .8rem; background: rgba(28,24,23,.92); border-radius: 8px; font-size: .86rem; line-height: 1.4; }
+    .reservation-note b { color: #f3cb73; }
   </style>
 </head>
 <body>
@@ -22,13 +24,14 @@
       <article><h2>Tessuti aerei</h2><p>Domenica 18 aprile</p><strong id="tessuti">—</strong></article>
     </div>
     <p id="status" role="status">Verifica disponibilità…</p>
+    <p class="reservation-note"><b>Quando il posto è davvero riservato?</b><br>Soltanto dopo l’invio della preiscrizione e il caricamento corretto del video entry sul portale. Una scheda senza video non occupa alcun posto. Ogni coreografia vale un posto; il DUO vale un solo posto anche se gli atleti sono due.</p>
   </main>
   <script>
     const slots = ['cerchio', 'tessuti'];
     const status = document.getElementById('status');
     const phaseLabels = {
       disabled: 'Preiscrizioni in preparazione', scheduled: 'Prima dell’apertura delle preiscrizioni',
-      'pre-registration': 'Un posto per coreografia, anche in DUO', registration: 'Preiscrizioni terminate', closed: 'Preiscrizioni terminate'
+      'pre-registration': 'Disponibilità aggiornata ogni 30 secondi', registration: 'Preiscrizioni terminate', closed: 'Preiscrizioni terminate'
     };
     async function refresh() {
       try {

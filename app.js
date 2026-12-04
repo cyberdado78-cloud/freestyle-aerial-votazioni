@@ -544,12 +544,15 @@
     event.rules = event.rules || { text: "", file: null };
     event.rules.reviewRequired = Boolean(event.rules.reviewRequired);
     event.rules.proposal = event.rules.proposal || null;
+    const fac2027Event = String(event.startsAt).slice(0,10) === "2027-04-17" && String(event.endsAt).slice(0,10) === "2027-04-18";
     event.registration = event.registration || {
-      enabled: false,
-      preRegistrationOpensAt: "",
-      preRegistrationClosesAt: "",
-      registrationClosesAt: "",
-      instructions: "Compila tutti i campi richiesti. Potrai aggiornare la scheda fino alla chiusura delle iscrizioni."
+      enabled: fac2027Event,
+      preRegistrationOpensAt: fac2027Event ? "2027-01-11T08:00:00.000Z" : "",
+      preRegistrationClosesAt: fac2027Event ? "2027-03-08T22:59:59.999Z" : "",
+      registrationClosesAt: fac2027Event ? "2027-03-21T22:59:59.999Z" : "",
+      instructions: fac2027Event
+        ? "Compila una scheda per ogni coreografia. Il posto viene riservato soltanto dopo l’invio della preiscrizione e il caricamento corretto del video entry sul portale: una scheda senza video non riserva il posto. In un DUO entrambi gli atleti compilano la propria scheda e la collegano con lo stesso codice; la coreografia occupa un solo posto."
+        : "Compila tutti i campi richiesti. Potrai aggiornare la scheda fino alla chiusura delle iscrizioni."
     };
     event.rounds = event.rounds || { enabled: false, finalistsPerCategory: 3, qualificationLabel: "Eliminatorie", finalLabel: "Finale" };
     event.control = event.control || { currentParticipantId: null, status: "setup" };
@@ -1613,15 +1616,20 @@
       const selectedForPayment = config.fac2027 && config.phase === "registration" && review.videoStatus === "approved" && review.status !== "withdrawn";
       const paymentConfirmed = review.paymentStatus === "received" && Boolean(formProfile.attachments?.paymentReceipt?.cloudPath);
       let registrationStatus = account.status === "registered" ? "iscritto" : "preiscritto";
-      if (config.fac2027 && formProfile.attachments?.paymentReceipt) registrationStatus = paymentConfirmed ? "iscrizione confermata" : "contabile in verifica";
-      if (review.status === "roster-approved") registrationStatus = "approvato nel roster";
       const duo = formProfile.duoCode && (account.duoStates?.[formProfile.duoCode] || {});
       const duoPartner = formProfile.duoRole === "partner";
-      if (duo && !duo.paired) registrationStatus = "DUO in attesa di abbinamento";
+      const videoSubmitted = Boolean(duo ? duo.videoSubmitted : formProfile.attachments?.entryVideo?.cloudPath);
+      const videoApproved = Boolean(duo ? duo.videoApproved : review.videoStatus === "approved");
+      if (config.fac2027) registrationStatus = videoSubmitted
+        ? `posto riservato · video ${videoApproved ? "approvato" : "da verificare"}`
+        : "posto non ancora riservato";
+      if (config.fac2027 && formProfile.attachments?.paymentReceipt) registrationStatus = paymentConfirmed ? "iscrizione confermata" : "contabile in verifica";
+      if (review.status === "roster-approved") registrationStatus = "approvato nel roster";
+      if (duo && !duo.paired) registrationStatus = "DUO in attesa di abbinamento · posto non riservato";
       else if (duo?.paymentConfirmed) registrationStatus = "iscrizione confermata";
       else if (duo?.receiptSubmitted) registrationStatus = "contabile in verifica";
-      else if (config.fac2027 && !(duo ? duo.videoSubmitted : formProfile.attachments?.entryVideo)) registrationStatus = "in attesa del video entry";
       if (review.status === "withdrawn") registrationStatus = "ritirato";
+      const reservationPanel = config.fac2027 ? `<section class="athlete-review-message ${videoSubmitted ? "success" : "warning"}"><strong>${videoSubmitted ? "Posto riservato" : "Posto non ancora riservato"}</strong><p>${videoSubmitted ? "Il video entry è stato caricato: la coreografia occupa ora un posto nella disciplina scelta." : "La creazione della scheda non blocca un posto. Completa la preiscrizione e carica il video entry: solo allora la coreografia verrà conteggiata tra gli 80 posti del cerchio o i 120 dei tessuti."}</p></section>` : "";
       const duoPanel = duo ? `<section class="athlete-review-message"><strong>${duo.paired ? "DUO abbinato" : "Abbinamento DUO"}</strong><p>${duoPartner ? "Il referente carica video entry, MP3 e contabile. Carica la tua foto e il tuo certificato nella tua scheda." : "Condividi questo codice con il secondo atleta. Scegliete la stessa disciplina e categoria. Come referente carichi il video entry, l’MP3 e la contabile del DUO."}</p><code>${escapeHtml(formProfile.duoCode)}</code>${duoPartner ? "" : ' <button class="button mini ghost copy-duo-code" type="button">Copia codice</button>'}</section>` : "";
       const profileFields = athleteProfileFields(config, formProfile, false);
       const fields = config.fac2027 && !profileOpen
@@ -1635,7 +1643,7 @@
       const statusMessage = review.reason ? `<div class="athlete-review-message ${review.status === "changes-requested" ? "warning" : "success"}"><strong>${review.status === "changes-requested" ? "Richiesta della regia" : "Aggiornamento iscrizione"}</strong><p>${escapeHtml(review.reason)}</p></div>` : "";
       const athleteNotifications = (review.notifications || []).slice().reverse().map(notification => `<article class="athlete-notification"><span>${notification.deliveryStatus === "sent" ? "✓" : "•"}</span><div><strong>${escapeHtml(notification.subject || "Aggiornamento")}</strong><small>${new Date(notification.createdAt || Date.now()).toLocaleString("it-IT")}</small><p>${escapeHtml(notification.message || "").replace(/\n/g, "<br>")}</p></div></article>`).join("");
       const athleteCommunicationPanel = !addingAthlete && athleteNotifications ? `<section class="athlete-communications"><div><p class="eyebrow">Comunicazioni</p><h3>Messaggi della regia</h3></div>${athleteNotifications}</section>` : "";
-      content.innerHTML = `${groupPanel}<article class="registration-card"><div class="registration-card-head"><div><p class="eyebrow">${addingAthlete ? "Nuova scheda" : "Area riservata"}</p><h2>${addingAthlete ? (isGroup ? "Aggiungi un atleta" : "Aggiungi una coreografia") : escapeHtml(`${formProfile.firstName || "Scheda"} ${formProfile.lastName || "atleta"}`)}</h2><p>${escapeHtml(account.email)} · stato: <strong>${registrationStatus}</strong></p></div><span class="state-badge ${review.status === "changes-requested" ? "delayed" : "completed"}">${addingAthlete ? "Nuovo" : review.videoStatus === "approved" ? "Video approvato" : "Credenziali verificate"}</span></div>${message ? `<div class="demo-message"><span>✓</span>${escapeHtml(message)}</div>` : ""}${statusMessage}${athleteCommunicationPanel}${duoPanel}${paymentPanel}<form id="athleteProfileForm" class="athlete-registration-form">${fields}${addingAthlete ? "" : athleteRegistrationFiles(config, formProfile)}<div class="wide portal-actions"><button class="button primary" type="submit" ${profileOpen ? "" : "disabled"}>${addingAthlete ? "Salva nuova scheda" : "Salva aggiornamenti"}</button>${addingAthlete ? '<button class="button ghost cancel-group-athlete" type="button">Annulla</button>' : ""}${profileOpen ? "" : lockedMessage}</div></form></article>`;
+      content.innerHTML = `${groupPanel}<article class="registration-card"><div class="registration-card-head"><div><p class="eyebrow">${addingAthlete ? "Nuova scheda" : "Area riservata"}</p><h2>${addingAthlete ? (isGroup ? "Aggiungi un atleta" : "Aggiungi una coreografia") : escapeHtml(`${formProfile.firstName || "Scheda"} ${formProfile.lastName || "atleta"}`)}</h2><p>${escapeHtml(account.email)} · stato: <strong>${registrationStatus}</strong></p></div><span class="state-badge ${review.status === "changes-requested" ? "delayed" : "completed"}">${addingAthlete ? "Nuovo" : review.videoStatus === "approved" ? "Video approvato" : "Credenziali verificate"}</span></div>${message ? `<div class="demo-message"><span>✓</span>${escapeHtml(message)}</div>` : ""}${statusMessage}${athleteCommunicationPanel}${reservationPanel}${duoPanel}${paymentPanel}<form id="athleteProfileForm" class="athlete-registration-form">${fields}${addingAthlete ? "" : athleteRegistrationFiles(config, formProfile)}<div class="wide portal-actions"><button class="button primary" type="submit" ${profileOpen ? "" : "disabled"}>${addingAthlete ? "Salva nuova scheda" : "Salva aggiornamenti"}</button>${addingAthlete ? '<button class="button ghost cancel-group-athlete" type="button">Annulla</button>' : ""}${profileOpen ? "" : lockedMessage}</div></form></article>`;
       $("#registrationLogout").classList.remove("hidden");
       bindFacCategories($("#athleteProfileForm"), config);
       $(".copy-duo-code", content)?.addEventListener("click", async () => {

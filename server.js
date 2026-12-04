@@ -153,7 +153,7 @@ function cleanProfile(value = {}) {
     ...(value.duoCode && ['lead', 'partner'].includes(value.duoRole) ? { duoCode: text('duoCode', 32), duoRole: value.duoRole, duoCategoryId: text('duoCategoryId', 140) } : {}),
     level: text('level', 100), choreographyTitle: text('choreographyTitle', 180),
     choreographyTheme: text('choreographyTheme', 1500), description: text('description', 1500),
-    specialRequests: text('specialRequests', 1000), performanceDuration: musicDuration,
+    specialRequests: text('specialRequests', 1000), extrasCount: Math.max(0, Math.min(20, Math.trunc(Number(value.extrasCount) || 0))), performanceDuration: musicDuration,
     preferredLanguage: normalizeLanguage(value.preferredLanguage),
     privacyAccepted: Boolean(value.privacyAccepted), rulesAccepted: Boolean(value.rulesAccepted),
     attachments, review
@@ -1059,14 +1059,14 @@ async function handleApi(request, response, requestUrl) {
   if (await handleAccountApi(request,response,requestUrl)) return true;
   if (requestUrl.pathname === '/api/status' && request.method === 'GET') {
     if (!databaseConfigured) {
-      sendJson(response, 200, { status: 'setup-required', database: false, email: false, emailMode: 'managed-or-custom', service: 'scoreflow', version: '3.6.1' });
+      sendJson(response, 200, { status: 'setup-required', database: false, email: false, emailMode: 'managed-or-custom', service: 'scoreflow', version: '3.6.2' });
       return true;
     }
     try {
       const supabase = getSupabase();
       const { error } = await supabase.from(tenantTable).select('tenant_key').limit(1);
       if (error) throw databaseError(error);
-      sendJson(response, 200, { status: 'ok', database: true, email: managedEmailReady(), emailMode: 'managed-or-custom', emailProvider: 'resend', provider: 'supabase', service: 'scoreflow', version: '3.6.1' });
+      sendJson(response, 200, { status: 'ok', database: true, email: managedEmailReady(), emailMode: 'managed-or-custom', emailProvider: 'resend', provider: 'supabase', service: 'scoreflow', version: '3.6.2' });
     } catch (error) {
       console.error('Database status error', error);
       const details = error?.payload ? error : databaseError(error);
@@ -1788,7 +1788,7 @@ const server = http.createServer(async (request, response) => {
     sendJson(response, 200, {
       status: 'ok',
       service: 'scoreflow',
-      version: '3.6.1',
+      version: '3.6.2',
       email: databaseConfigured && managedEmailReady(), emailMode: 'managed-or-custom'
     });
     return;

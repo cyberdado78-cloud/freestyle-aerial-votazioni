@@ -39,6 +39,7 @@ const pdfText = [
   'Sabato 17 aprile 2027 – Gara di Cerchio Aereo',
   'Domenica 18 aprile 2027 – Gara di Tessuti Aerei',
   'Nella competizione saranno sommati i punteggi assegnati dai giudici',
+  'Sono ammesse al massimo due comparse per ciascuna esibizione.',
   'COREOGRAFIA …........................da 1.0 a 10.0 punti',
   'TECNICA........................................da 1.0 a 10.0punti',
   'PERFOMANCE GENERALE.........da 1.0 a 10.0 punti',
@@ -58,6 +59,7 @@ const pdfText = [
 const pdfEvent = {...event,rules:{proposal:{sourceText:pdfText,criteriaMode:'sum',aggregation:'average'}}};
 const pdfDraft = R.propose(pdfText,pdfEvent);
 assert.deepEqual(pdfDraft.disciplines,['Cerchio Aereo','Tessuti Aerei']);
+assert.equal(pdfDraft.maxExtras,2);
 assert.deepEqual(pdfDraft.categories.map(c=>[c.name,c.minAge,c.minSeconds,c.maxSeconds]),[
   ['Senior Base',30,150,240],['Senior Intermedio',30,180,300],
   ['Senior Avanzato',30,180,300],['Duo Professional',null,210,360]

@@ -23,11 +23,11 @@
   add('professional','Professional',18,null,210,300);
   add('duo-amatoriali','Duo Amatoriali',8,null,180,360,true);
   add('duo-professional','Duo Professional',null,null,210,360,true);
-  add('elite','Elite',6,null,210,360);
+  add('elite','Elite',6,null,180,360);
   const criterionNames = ['Coreografia','Tecnica','Tricks','Immagine','Presenza scenica','Performance generale'];
   function preset() {
-    return { enabled:true, source:'FAC 2026 — master gara', categories:{}, criteriaMode:'sum', penaltyMin:0.5, penaltyMax:10,
-      minimumEntries:3, singleFee:60, duoFee:100, coachRatio:3, videoMinSeconds:90,
+    return { enabled:true, source:'FAC 2027 — regolamento definitivo', categories:{}, criteriaMode:'sum', penaltyMin:0.5, penaltyMax:10,
+      minimumEntries:3, singleFee:60, duoFee:100, coachRatio:3, videoMinSeconds:90, maxExtras:2,
       tieBreakIds:['fac-5','fac-1','fac-0'], decisionsConfirmed:true };
   }
   function criteria() { return criterionNames.map((name,i) => ({id:`fac-${i}`,name,min:1,max:10,weight:1,decimals:1})); }
@@ -45,6 +45,8 @@
     const spec = (rules.profile==='custom'?rules.customCatalog:catalog).find(x=>x.key===rules.categories?.[profile.categoryId]);
     if (!spec) return ['Associa la categoria a un profilo del regolamento.'];
     if (!(event.disciplines || []).includes(profile.discipline)) errors.push('Disciplina non prevista per questo evento.');
+    const extras=Number(profile.extrasCount ?? 0);
+    if (!Number.isInteger(extras) || extras<0 || (Number.isInteger(rules.maxExtras) && extras>rules.maxExtras)) errors.push(`Comparse consentite: massimo ${rules.maxExtras}.`);
     if(rules.profile==='custom'){
       const age=ageAt(profile.birthDate,String(profile.registeredAt||registrationDate||'').slice(0,10));
       if((spec.minAge!==null||spec.maxAge!==null)&&(age===null||(spec.minAge!==null&&age<spec.minAge)||(spec.maxAge!==null&&age>spec.maxAge))) errors.push('Età fuori dai limiti della categoria alla data di iscrizione.');
@@ -68,7 +70,7 @@
   }
   function outsideCategoryPoints(event) {
     const rules = event.competitionRules;
-    return rules?.enabled && rules.source === preset().source && rules.profile !== 'custom' ? 10 : null;
+    return rules?.enabled && ['FAC 2026 — master gara', preset().source].includes(rules.source) && rules.profile !== 'custom' ? 10 : null;
   }
   function scoreErrors(event, score) {
     if (event.rules?.reviewRequired) return ['Approva la configurazione ricavata dal regolamento prima di votare.'];
@@ -83,7 +85,7 @@
     if(event.competitionRules.profile==='custom'){
       const version=event.rules?.versions?.find(v=>v.number===event.rules.activeVersion);
       const c=version?.configuration,r=event.competitionRules;
-      if(!c||version.text!==event.rules.text||canonicalJson(version.file)!==canonicalJson(event.rules.file)||canonicalJson(c.criteria)!==canonicalJson(event.scoring.criteria)||c.criteriaMode!==r.criteriaMode||c.aggregation!==event.scoring.aggregation||c.minimumJudges!==event.scoring.minimumJudges||c.penaltyMin!==r.penaltyMin||c.penaltyMax!==r.penaltyMax||canonicalJson(c.tieBreakIds)!==canonicalJson(r.tieBreakIds))errors.push('Approva una nuova versione della configurazione prima di votare.');
+      if(!c||version.text!==event.rules.text||canonicalJson(version.file)!==canonicalJson(event.rules.file)||canonicalJson(c.criteria)!==canonicalJson(event.scoring.criteria)||c.criteriaMode!==r.criteriaMode||c.aggregation!==event.scoring.aggregation||c.minimumJudges!==event.scoring.minimumJudges||c.penaltyMin!==r.penaltyMin||c.penaltyMax!==r.penaltyMax||c.maxExtras!==r.maxExtras||canonicalJson(c.tieBreakIds)!==canonicalJson(r.tieBreakIds))errors.push('Approva una nuova versione della configurazione prima di votare.');
     }
     if (!event.competitionRules.decisionsConfirmed) errors.push("Conferma il metodo di calcolo nella sezione Evento e regolamento.");
     for(const c of event.scoring.criteria) {

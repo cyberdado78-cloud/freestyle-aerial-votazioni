@@ -1,3 +1,20 @@
+# ScoreFlow 3.6.2 — Regolamento FAC 2027 definitivo
+
+## Allineamento
+
+- La categoria Elite accetta performance da 3:00 a 6:00 minuti.
+- Le iscrizioni registrano il numero di comparse e bloccano le schede che superano il massimo di due.
+- L’importazione del regolamento riconosce in italiano, inglese, francese e spagnolo l’indicazione “massimo due comparse/extras” e la conserva nella versione approvata.
+- Il preset e l’interfaccia sono aggiornati da FAC 2026 a FAC 2027; gli eventi FAC 2026 già esistenti mantengono la penalità fuori categoria prevista.
+- Nessuna migrazione del database è richiesta: il nuovo dato resta nello stato JSON già sincronizzato.
+
+## Verifica
+
+- Regressioni aggiornate per durata Elite, limite comparse, parser del regolamento e pannello FAC.
+- Versione applicativa e cache asset aggiornate a `3.6.2`.
+
+---
+
 # ScoreFlow 3.4.0 — Lingua al primo avvio e configurazione guidata dal regolamento
 
 Base: ScoreFlow 3.3.0, commit `64fb670` sul ramo `feat/fac-rules-2026`.

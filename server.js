@@ -533,8 +533,7 @@ function registrationCompleteness(profile, fac2027 = false) {
   return { complete: missing.length === 0, missing };
 }
 
-function registrationPhase(registration = {}) {
-  const now = Date.now();
+function registrationPhase(registration = {}, now = Date.now()) {
   const preOpen = Date.parse(registration.preRegistrationOpensAt || 0);
   const preClose = Date.parse(registration.preRegistrationClosesAt || 0);
   const close = Date.parse(registration.registrationClosesAt || 0);
@@ -621,7 +620,10 @@ async function readBufferBody(request, maximumBytes = 50 * 1024 * 1024) {
 }
 
 function databaseError(error) {
-  if(String(error?.message || '').includes('scoreflow:')) return {message:error.message};
+  const scoreflowMessage=String(error?.message || '');
+  if(scoreflowMessage.includes('scoreflow:fac-capacity')) return accountFailure('I posti per le coreografie di questa disciplina sono esauriti. Il video non è stato associato e il posto non è stato riservato.',409,'fac-capacity');
+  if(scoreflowMessage.includes('scoreflow:invalid-duo')) return accountFailure('Il DUO non è valido o risulta già completo. Controlla il codice e riprova.',409,'invalid-duo');
+  if(scoreflowMessage.includes('scoreflow:')) return accountFailure('Operazione non valida. Ricarica la pagina e riprova.',409,'scoreflow-conflict');
   const missingTable = ['42P01', 'PGRST204', 'PGRST205'].includes(error?.code)
     || /scoreflow_tenants|scoreflow_access_tokens|scoreflow_athlete|scoreflow_license|schema cache|relation/i.test(String(error?.message || ''));
   return {
@@ -1059,14 +1061,14 @@ async function handleApi(request, response, requestUrl) {
   if (await handleAccountApi(request,response,requestUrl)) return true;
   if (requestUrl.pathname === '/api/status' && request.method === 'GET') {
     if (!databaseConfigured) {
-      sendJson(response, 200, { status: 'setup-required', database: false, email: false, emailMode: 'managed-or-custom', service: 'scoreflow', version: '3.6.2' });
+      sendJson(response, 200, { status: 'setup-required', database: false, email: false, emailMode: 'managed-or-custom', service: 'scoreflow', version: '3.6.3' });
       return true;
     }
     try {
       const supabase = getSupabase();
       const { error } = await supabase.from(tenantTable).select('tenant_key').limit(1);
       if (error) throw databaseError(error);
-      sendJson(response, 200, { status: 'ok', database: true, email: managedEmailReady(), emailMode: 'managed-or-custom', emailProvider: 'resend', provider: 'supabase', service: 'scoreflow', version: '3.6.2' });
+      sendJson(response, 200, { status: 'ok', database: true, email: managedEmailReady(), emailMode: 'managed-or-custom', emailProvider: 'resend', provider: 'supabase', service: 'scoreflow', version: '3.6.3' });
     } catch (error) {
       console.error('Database status error', error);
       const details = error?.payload ? error : databaseError(error);
@@ -1788,7 +1790,7 @@ const server = http.createServer(async (request, response) => {
     sendJson(response, 200, {
       status: 'ok',
       service: 'scoreflow',
-      version: '3.6.2',
+      version: '3.6.3',
       email: databaseConfigured && managedEmailReady(), emailMode: 'managed-or-custom'
     });
     return;

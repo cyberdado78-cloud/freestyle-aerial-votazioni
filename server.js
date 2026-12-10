@@ -1718,7 +1718,7 @@ async function handleApi(request, response, requestUrl) {
     }
     for(const event of body.state.events||[])if(event.competitionRules?.profile==='custom'){
       const r=event.competitionRules;
-      const errors=Regulations.validate({name:r.source,criteria:event.scoring?.criteria,criteriaMode:r.criteriaMode,aggregation:event.scoring?.aggregation,minimumJudges:event.scoring?.minimumJudges,penaltyMin:r.penaltyMin,penaltyMax:r.penaltyMax,disciplines:event.disciplines,categories:r.customCatalog,tieBreakIds:r.tieBreakIds});
+      const errors=Regulations.validate({name:r.source,criteria:event.scoring?.criteria,criteriaMode:r.criteriaMode,aggregation:event.scoring?.aggregation,minimumJudges:event.scoring?.minimumJudges,penaltyMin:r.penaltyMin,penaltyMax:r.penaltyMax,maxExtras:r.maxExtras??null,disciplines:event.disciplines,categories:r.customCatalog,tieBreakIds:r.tieBreakIds});
       if(errors.length)throw accountFailure(errors.join(' '),400);
     }
     for(const event of body.state.events||[]){for(const score of event.scores||[]) JuryWorkflow.categoryRequest(event,score);JuryWorkflow.expireMissingSources(event);}

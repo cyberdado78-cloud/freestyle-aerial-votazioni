@@ -1,4 +1,5 @@
 const JuryWorkflow = require('./scripts/jury-workflow');
+const FacReference = require('./scripts/fac-minor-reference');
 const Licenses = require('./scripts/license-service');
 const ShopLicenses = require('./scripts/shop-licenses');
 const http = require('node:http');
@@ -437,6 +438,17 @@ function findAccountAthlete(profile, athleteId = '') {
 function replaceAccountAthlete(profile, athlete) {
   if (!Array.isArray(profile.athletes)) return athlete;
   return { ...profile, athletes: profile.athletes.map(item => item.id === athlete.id ? athlete : item) };
+}
+
+function validateAthleteReference(response, athlete, fac2027, registeredAt) {
+  const code = FacReference.issue(athlete, { fac2027, registeredAt });
+  if (!code) return true;
+  if (code === 'adult') {
+    sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori, inclusi scuola, coach e telefono coach.' });
+  } else {
+    sendJson(response, 400, { error: code === 'date' ? 'invalid-birth-date' : 'minor-reference-required', message: FacReference.copyFor(athlete.preferredLanguage)[code] });
+  }
+  return false;
 }
 
 function isFac2027(tenantKey, event) {
@@ -1166,10 +1178,12 @@ async function handleApi(request, response, requestUrl) {
     if (!/^\S+@\S+\.\S+$/.test(email) || password.length < 8) { sendJson(response, 400, { error: 'invalid-credentials', message: 'Inserisci un’email valida e una password di almeno 8 caratteri.' }); return true; }
     const profile = cleanAccountProfile(body.accountProfile || body.profile, { fromAthlete: true });
     const athletes = accountAthletes(profile);
-    if (!athletes.length || athletes.some(item => !item.firstName || !item.lastName || !item.schoolName || !item.coachName || !item.coachPhone || !item.discipline || !item.categoryId || !item.privacyAccepted)) {
-      sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori, inclusi scuola, coach e telefono coach.' }); return true;
+    if (!athletes.length || athletes.some(item => !item.firstName || !item.lastName || !item.discipline || !item.categoryId || !item.privacyAccepted)) {
+      sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori.' }); return true;
     }
-    if (isFac2027(tenantKey, event)) {
+    const fac2027 = isFac2027(tenantKey, event);
+    for (const athlete of athletes) if (!validateAthleteReference(response, athlete, fac2027, athlete.registeredAt)) return true;
+    if (fac2027) {
       for (const athlete of athletes) await prepareFacAthlete(supabase, event, athlete);
     } else for (const athlete of athletes) delete athlete.duoJoinCode;
     const now = new Date().toISOString();
@@ -1300,11 +1314,12 @@ async function handleApi(request, response, requestUrl) {
     const body = await readJsonBody(request, 512 * 1024);
     const accountProfile = cleanAccountProfile(account.profile_json || {});
     const profile = cleanAthleteSubmission(body.profile);
-    if (!profile.firstName || !profile.lastName || !profile.schoolName || !profile.coachName || !profile.coachPhone || !profile.discipline || !profile.categoryId || !profile.privacyAccepted) { sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori.' }); return true; }
+    if (!profile.firstName || !profile.lastName || !profile.discipline || !profile.categoryId || !profile.privacyAccepted) { sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori.' }); return true; }
     const fac2027 = isFac2027(session.tenant_key, event);
     const adding = body.action === 'add' && (fac2027 || Array.isArray(accountProfile.athletes));
     const existing = adding ? null : findAccountAthlete(accountProfile, Array.isArray(accountProfile.athletes) ? String(body.athleteId || profile.id) : '');
     if (!adding && !existing) { sendJson(response, 404, { error: 'athlete-not-found', message: 'Scheda non trovata.' }); return true; }
+    if (!validateAthleteReference(response, profile, fac2027, adding ? profile.registeredAt : existing.registeredAt || account.created_at)) return true;
     if (fac2027 && ['withdrawn', 'roster-approved'].includes(existing?.review?.status)) {
       throw accountFailure('Questa scheda è bloccata. Contatta la regia per eventuali correzioni.', 409);
     }

@@ -1384,7 +1384,7 @@
       const duration = kind === "music" && file?.durationSeconds ? ` · durata ${formatDuration(file.durationSeconds)}` : "";
       return `<div class="registration-file-card" data-file-kind="${kind}">
         <div class="registration-file-icon">${kind === "photo" ? "◉" : kind === "music" ? "♫" : kind === "entryVideo" ? "▶" : "▤"}</div>
-        <div><strong>${label}</strong><small>${file ? `${escapeHtml(file.name)} · ${formatBytes(file.size)}${duration}` : help}</small></div>
+        <div><strong>${label}</strong><small>${file ? `${escapeHtml(file.name)} · ${formatBytes(file.size)}${duration}` : help}</small>${file && config.fac2027 && kind === "entryVideo" ? `<small>${help}</small>` : ""}</div>
         ${canUpload ? `<label class="button mini">${file ? "Sostituisci" : "Carica"}<input type="file" data-registration-file="${kind}" accept="${accept}"></label>` : ""}
         ${file?.cloudPath ? `<button class="button mini ghost" type="button" data-athlete-open="${kind}">Apri</button>` : ""}
       </div>`;
@@ -1393,11 +1393,29 @@
       <div class="registration-photo-preview">${attachments.photo?.previewUrl ? `<img id="athletePortalPhoto" src="${attachments.photo.previewUrl}" alt="Foto atleta">` : `<div id="athletePortalPhotoPlaceholder">Foto atleta</div>`}</div>
       <div class="registration-file-list">
         ${card("photo", "Foto di riconoscimento", "JPG, PNG o WEBP · massimo 8 MB", "image/*")}
-        ${partner ? "" : card("entryVideo", "Video entry", "Video · massimo 50 MB", "video/*")}
+        ${partner ? "" : card("entryVideo", "Video entry", config.fac2027 ? window.ScoreFlowFacReference.copyFor(uiLanguage()).video : "Video · massimo 50 MB", "video/*")}
         ${card("medicalCertificate", "Certificato medico agonistico", "PDF o immagine · massimo 15 MB", ".pdf,application/pdf,image/*")}
         ${partner ? "" : card("music", "Musica della performance", "File audio MP3 · massimo 50 MB", "audio/mpeg,audio/mp3,.mp3")}
         ${config.fac2027 && !partner && (completing || attachments.paymentReceipt) ? card("paymentReceipt", "Contabile del bonifico", "PDF, JPG, PNG o WEBP · massimo 8 MB", "application/pdf,image/jpeg,image/png,image/webp") : ""}
       </div>`;
+  }
+
+  function bindFacMinorReference(form, config, registeredAt) {
+    if (!config.fac2027) return;
+    const validator = window.ScoreFlowFacReference;
+    const { birthDate, schoolName, coachName, coachPhone } = form.elements;
+    const copy = validator.copyFor(uiLanguage());
+    const asOf = () => registeredAt || Date.now();
+    const update = () => {
+      const age = validator.ageAt(birthDate.value, asOf());
+      const adult = age != null && age >= 18;
+      for (const field of [schoolName, coachName, coachPhone]) field.required = adult;
+      birthDate.setCustomValidity(birthDate.value && age == null ? copy.date : "");
+      schoolName.setCustomValidity(age != null && !adult && !schoolName.value.trim() && !coachName.value.trim() ? copy.missing : "");
+    };
+    form.addEventListener("input", update);
+    form.addEventListener("change", update);
+    update();
   }
 
   function athleteProfileFields(config, profile = {}, includeCredentials = false) {
@@ -1406,6 +1424,10 @@
     const detectedDuration = Number(profile.attachments?.music?.durationSeconds) || 0;
     const value = key => escapeHtml(profile[key] || "");
     const preferredLanguage = ["it", "en", "fr", "es"].includes(profile.preferredLanguage) ? profile.preferredLanguage : uiLanguage();
+    const referenceCopy = config.fac2027 ? window.ScoreFlowFacReference.copyFor(uiLanguage()) : null;
+    const referenceRequired = !referenceCopy || window.ScoreFlowFacReference.ageAt(profile.birthDate, profile.registeredAt || Date.now()) >= 18;
+    const referenceMark = referenceRequired ? " *" : "";
+    const referenceAttribute = referenceRequired ? "required" : "";
     return `${includeCredentials ? `<div class="form-section-title"><span>1</span><div><strong>Credenziali personali</strong><small>Servono per rientrare e aggiornare la scheda.</small></div></div><label>Email<input name="email" type="email" required autocomplete="email"></label><label>Password<input name="password" type="password" minlength="8" required autocomplete="new-password"><small>Almeno 8 caratteri.</small></label>` : ""}
       <div class="form-section-title wide"><span>${includeCredentials ? "2" : "1"}</span><div><strong>Dati atleta</strong><small>I campi con * sono obbligatori.</small></div></div>
       <label>Lingua<select name="preferredLanguage"><option value="it" ${preferredLanguage === "it" ? "selected" : ""}>Italiano</option><option value="en" ${preferredLanguage === "en" ? "selected" : ""}>English</option><option value="fr" ${preferredLanguage === "fr" ? "selected" : ""}>Français</option><option value="es" ${preferredLanguage === "es" ? "selected" : ""}>Español</option></select><small>Le comunicazioni saranno inviate in questa lingua.</small></label>
@@ -1414,8 +1436,8 @@
       <label>Genere<select name="gender"><option value="">Non specificato</option>${["Femminile","Maschile","Altro"].map(item => `<option ${profile.gender === item ? "selected" : ""}>${item}</option>`).join("")}</select></label><label>Codice fiscale<input name="taxCode" value="${value("taxCode")}"></label>
       <label>Nazionalità<input name="nationality" value="${value("nationality")}"></label><label>Telefono atleta *<input name="phone" type="tel" required value="${value("phone")}"></label>
       <label class="wide">Indirizzo<input name="address" value="${value("address")}"></label><label>CAP<input name="postalCode" value="${value("postalCode")}"></label><label>Città<input name="city" value="${value("city")}"></label><label>Provincia<input name="province" value="${value("province")}"></label>
-      <div class="form-section-title wide"><span>${includeCredentials ? "3" : "2"}</span><div><strong>Scuola e coach</strong><small>Riferimenti usati dallo staff durante la gara.</small></div></div>
-      <label class="wide">Nome scuola / società *<input name="schoolName" required value="${value("schoolName")}"></label><label>Coach di riferimento *<input name="coachName" required value="${value("coachName")}"></label><label>Telefono coach *<input name="coachPhone" type="tel" required value="${value("coachPhone")}"></label>
+      <div class="form-section-title wide"><span>${includeCredentials ? "3" : "2"}</span><div><strong>${referenceCopy ? escapeHtml(referenceCopy.title) : "Scuola e coach"}</strong><small>${referenceCopy ? escapeHtml(referenceCopy.hint) : "Riferimenti usati dallo staff durante la gara."}</small></div></div>
+      <label class="wide">Nome scuola / società${referenceMark}<input name="schoolName" ${referenceAttribute} value="${value("schoolName")}"></label><label>Coach di riferimento${referenceMark}<input name="coachName" ${referenceAttribute} value="${value("coachName")}"></label><label>Telefono coach${referenceMark}<input name="coachPhone" type="tel" ${referenceAttribute} value="${value("coachPhone")}"></label>
       <div class="form-section-title wide"><span>${includeCredentials ? "4" : "3"}</span><div><strong>Dati di gara</strong><small>Questi dati alimentano direttamente il roster ScoreFlow.</small></div></div>
       <label>Disciplina *<select name="discipline" required><option value="">Seleziona</option>${disciplines.map(item => `<option value="${escapeHtml(item)}" ${profile.discipline === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select></label>
       <label>Categoria *<select name="categoryId" required><option value="">Seleziona</option>${categories.map(item => `<option value="${escapeHtml(item.id)}" data-discipline="${escapeHtml(item.discipline || "")}" data-duo="${/^duo\b/i.test(item.name)}" ${profile.categoryId === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
@@ -1646,6 +1668,7 @@
       content.innerHTML = `${groupPanel}<article class="registration-card"><div class="registration-card-head"><div><p class="eyebrow">${addingAthlete ? "Nuova scheda" : "Area riservata"}</p><h2>${addingAthlete ? (isGroup ? "Aggiungi un atleta" : "Aggiungi una coreografia") : escapeHtml(`${formProfile.firstName || "Scheda"} ${formProfile.lastName || "atleta"}`)}</h2><p>${escapeHtml(account.email)} · stato: <strong>${registrationStatus}</strong></p></div><span class="state-badge ${review.status === "changes-requested" ? "delayed" : "completed"}">${addingAthlete ? "Nuovo" : review.videoStatus === "approved" ? "Video approvato" : "Credenziali verificate"}</span></div>${message ? `<div class="demo-message"><span>✓</span>${escapeHtml(message)}</div>` : ""}${statusMessage}${athleteCommunicationPanel}${reservationPanel}${duoPanel}${paymentPanel}<form id="athleteProfileForm" class="athlete-registration-form">${fields}${addingAthlete ? "" : athleteRegistrationFiles(config, formProfile)}<div class="wide portal-actions"><button class="button primary" type="submit" ${profileOpen ? "" : "disabled"}>${addingAthlete ? "Salva nuova scheda" : "Salva aggiornamenti"}</button>${addingAthlete ? '<button class="button ghost cancel-group-athlete" type="button">Annulla</button>' : ""}${profileOpen ? "" : lockedMessage}</div></form></article>`;
       $("#registrationLogout").classList.remove("hidden");
       bindFacCategories($("#athleteProfileForm"), config);
+      bindFacMinorReference($("#athleteProfileForm"), config, addingAthlete ? "" : selected?.registeredAt || account.created_at);
       $(".copy-duo-code", content)?.addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(formProfile.duoCode); showToast("Codice DUO copiato."); }
         catch { showToast("Puoi selezionare e copiare il codice mostrato nella scheda."); }
@@ -1671,6 +1694,7 @@
     content.innerHTML = `<div class="registration-entry-grid"><article class="registration-card"><p class="eyebrow">Hai già le credenziali?</p><h2>Accedi alla scheda</h2><form id="athleteLoginForm" class="operational-form"><label>Email<input name="email" type="email" required autocomplete="email"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><button class="button primary" type="submit">Accedi</button><p id="athleteLoginMessage" role="status" aria-live="polite"></p></form><button id="athleteForgotPassword" class="button ghost" type="button">${escapeHtml(athleteAccessCopy().forgot)}</button></article><article class="registration-card register-intro"><p class="eyebrow">Nuova preiscrizione</p><h2>${profileOpen ? "Crea la tua scheda" : "Preiscrizioni chiuse"}</h2><p>${escapeHtml(config.registration?.instructions || "")}</p>${profileOpen ? '<button class="button primary show-signup" type="button">Inizia la compilazione</button>' : open ? '<span class="state-badge delayed">Gli account esistenti possono completare i documenti</span>' : '<span class="state-badge delayed">Portale chiuso</span>'}</article></div><article id="signupCard" class="registration-card hidden"><div class="registration-card-head"><div><p class="eyebrow">Scegli il tipo di account</p><h2>Preiscrizione</h2></div><button class="button ghost hide-signup" type="button">Chiudi</button></div><div class="registration-type-choice"><button type="button" class="active" data-account-type="individual"><strong>Atleta singolo</strong><small>${config.fac2027 ? "Gestisci le tue coreografie" : "Una sola scheda personale"}</small></button><button type="button" data-account-type="group"><strong>Scuola / coach</strong><small>Gestisci più atleti con un accesso</small></button></div><label id="plannedAthletesWrap" class="planned-athletes hidden">Numero indicativo di atleti<select id="plannedAthletes"><option value="5">5 atleti</option><option value="10">10 atleti</option><option value="20">20 atleti</option><option value="custom">Da definire</option></select></label><form id="athleteSignupForm" class="athlete-registration-form" data-account-type="individual">${athleteProfileFields(config, {}, true)}<div class="wide portal-actions"><button class="button primary" type="submit">Crea credenziali e salva scheda</button></div></form></article>`;
     addAthletePasswordToggles(content);
     bindFacCategories($("#athleteSignupForm"), config);
+    bindFacMinorReference($("#athleteSignupForm"), config);
     $("#athleteForgotPassword").onclick = () => renderAthleteRecovery(config);
     $("#athleteLoginForm").addEventListener("submit", async event => {
       event.preventDefault(); const data = new FormData(event.currentTarget);

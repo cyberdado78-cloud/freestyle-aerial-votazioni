@@ -18,13 +18,16 @@ const registrationTable = 'scoreflow_athlete_accounts';
 const registrationSessionTable = 'scoreflow_athlete_sessions';
 const licenseTable = 'scoreflow_license_codes';
 const storageBucket = 'scoreflow-files';
+const configuredVideoLimit = Number(process.env.SCOREFLOW_ENTRY_VIDEO_MAX_MB);
+const entryVideoMaxMb = Number.isInteger(configuredVideoLimit) && configuredVideoLimit >= 50 && configuredVideoLimit <= 100
+  ? configuredVideoLimit : 50;
 const fac2027Tenant = 'freestyle-academy-asd-cc67c735';
 const allowedRoles = new Set(['judge', 'presenter', 'control', 'staff', 'public']);
 const supportedLanguages = new Set(['it', 'en', 'fr', 'es']);
 const normalizeLanguage = value => supportedLanguages.has(String(value || '').slice(0, 2).toLowerCase()) ? String(value).slice(0, 2).toLowerCase() : 'it';
 const athleteFileKinds = {
   photo: { maximumBytes: 8 * 1024 * 1024, types: /^image\// },
-  entryVideo: { maximumBytes: 50 * 1024 * 1024, types: /^video\// },
+  entryVideo: { maximumBytes: entryVideoMaxMb * 1024 * 1024, types: /^video\// },
   medicalCertificate: { maximumBytes: 15 * 1024 * 1024, types: /^(application\/pdf|image\/)/ },
   paymentReceipt: { maximumBytes: 8 * 1024 * 1024, types: /^(application\/pdf|image\/(jpeg|png|webp))$/ },
   music: { maximumBytes: 50 * 1024 * 1024, types: /^audio\// }
@@ -1091,7 +1094,7 @@ async function handleApi(request, response, requestUrl) {
     sendJson(response, 200, {
       tenantKey, organizationName: state.name || '', brand: state.brand || {}, language: normalizeLanguage(state.language),
       event: event ? { id: event.id, name: event.name, location: event.location, startsAt: event.startsAt, endsAt: event.endsAt, disciplines: event.disciplines || [], categories: event.categories || [] } : null,
-      registration, fac2027: isFac2027(tenantKey, event), readOnly:Boolean(entitlements?.readOnly), phase: entitlements?.readOnly ? 'closed' : registrationPhase(registration), serverTime: new Date().toISOString()
+      registration, entryVideoMaxMb, fac2027: isFac2027(tenantKey, event), readOnly:Boolean(entitlements?.readOnly), phase: entitlements?.readOnly ? 'closed' : registrationPhase(registration), serverTime: new Date().toISOString()
     });
     return true;
   }
@@ -1247,9 +1250,17 @@ async function handleApi(request, response, requestUrl) {
     }
     const contentType = String(request.headers['content-type'] || 'application/octet-stream').split(';')[0].trim().toLowerCase();
     if (!rules.types.test(contentType)) { sendJson(response, 415, { error: 'invalid-file-type', message: 'Formato del file non consentito.' }); return true; }
+    const fac2027 = isFac2027(session.tenant_key, event);
+    const durationSeconds = Math.max(0, Math.min(7200, Number(request.headers['x-media-duration']) || 0));
+    if (fac2027 && kind === 'entryVideo') {
+      if (!durationSeconds) throw accountFailure('Durata del video non leggibile. Riprova con un file MP4.', 422, 'video-duration-unavailable');
+      if (durationSeconds > CompetitionRules.facVideoMaxSeconds) {
+        throw accountFailure('Il video entry deve durare al massimo 1 minuto e 30 secondi.', 422, 'video-too-long');
+      }
+    }
     const body = await readBufferBody(request, rules.maximumBytes);
     if (!body.length) { sendJson(response, 400, { error: 'empty-file', message: 'Il file è vuoto.' }); return true; }
-    if (isFac2027(session.tenant_key, event) && kind === 'music' && !/^(audio\/mpeg|audio\/mp3)$/.test(contentType)) {
+    if (fac2027 && kind === 'music' && !/^(audio\/mpeg|audio\/mp3)$/.test(contentType)) {
       sendJson(response, 415, { error: 'invalid-file-type', message: 'Carica un file MP3.' }); return true;
     }
     const originalName = decodeURIComponent(String(request.headers['x-file-name'] || 'file')).slice(0, 180);
@@ -1257,13 +1268,11 @@ async function handleApi(request, response, requestUrl) {
     const storagePath = `${session.tenant_key}/athletes/${account.id}/${profile.id}/${kind}/${crypto.randomUUID()}-${safeName}`;
     const { error: uploadError } = await supabase.storage.from(storageBucket).upload(storagePath, body, { contentType, upsert: false });
     if (uploadError) { sendJson(response, 502, { error: 'storage-upload-error', message: 'Caricamento cloud non riuscito.' }); return true; }
-    const fac2027 = isFac2027(session.tenant_key, event);
     if (fac2027 && !canUploadAthleteFile(event, session.tenant_key, profile, kind)) {
       await supabase.storage.from(storageBucket).remove([storagePath]);
       sendJson(response, 403, { error: 'registration-file-locked', message: 'La finestra per questo allegato si è chiusa. Contatta l’organizzazione.' }); return true;
     }
     const now = new Date().toISOString();
-    const durationSeconds = Math.max(0, Math.min(7200, Number(request.headers['x-media-duration']) || 0));
     profile.attachments = profile.attachments || {};
     profile.attachments[kind] = { name: originalName, type: contentType, size: body.length, durationSeconds, cloudPath: storagePath, provider: 'supabase-storage', uploadedAt: now };
     if (kind === 'music' && durationSeconds) profile.performanceDuration = Math.round(durationSeconds);

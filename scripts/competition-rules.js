@@ -24,10 +24,11 @@
   add('duo-amatoriali','Duo Amatoriali',8,null,180,360,true);
   add('duo-professional','Duo Professional',null,null,210,360,true);
   add('elite','Elite',6,null,180,360);
+  const facVideoMaxSeconds = 90;
   const criterionNames = ['Coreografia','Tecnica','Tricks','Immagine','Presenza scenica','Performance generale'];
   function preset() {
     return { enabled:true, source:'FAC 2027 — regolamento definitivo', categories:{}, criteriaMode:'sum', penaltyMin:0.5, penaltyMax:10,
-      minimumEntries:3, singleFee:60, duoFee:100, coachRatio:3, videoMinSeconds:90, maxExtras:2,
+      minimumEntries:3, singleFee:60, duoFee:100, coachRatio:3, maxExtras:2,
       tieBreakIds:['fac-5','fac-1','fac-0'], decisionsConfirmed:true };
   }
   function criteria() { return criterionNames.map((name,i) => ({id:`fac-${i}`,name,min:1,max:10,weight:1,decimals:1})); }
@@ -63,7 +64,7 @@
     if (!music || !(/\.mp3$/i.test(music.name || '') && /^(audio\/mpeg|audio\/mp3)$/i.test(music.type || ''))) errors.push('Serve una traccia MP3.');
     if (!profile.rulesAccepted) errors.push('Accettazione del regolamento mancante.');
     const review=profile.review?.facChecks || {};
-    if (!review.video) errors.push(`Conferma video continuo di almeno ${rules.videoMinSeconds} secondi, figura intera, attrezzo e livello corretti.`);
+    if (!review.video) errors.push(`Conferma video continuo di massimo ${facVideoMaxSeconds} secondi, figura intera, attrezzo e livello corretti.`);
     if (!review.eligibility) errors.push('Verifica precedenti vittorie, passaggio di fascia e requisiti della categoria.');
     if (spec.duo && !review.duo) errors.push('Verifica identità, età e requisiti di entrambi i componenti del duo.');
     return errors;
@@ -146,6 +147,6 @@
       }
     }
   }
-  return {catalog,preset,criteria,ageAt,issues,outsideCategoryPoints,scoreErrors,judgeScore,compare,rank,groups,inGroup,validateState};
+  return {catalog,facVideoMaxSeconds,preset,criteria,ageAt,issues,outsideCategoryPoints,scoreErrors,judgeScore,compare,rank,groups,inGroup,validateState};
 });
 

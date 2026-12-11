@@ -1375,6 +1375,10 @@
   function athleteRegistrationFiles(config, profile) {
     const attachments = profile.attachments || {};
     const partner = config.fac2027 && profile.duoRole === "partner";
+    const videoMaxMb = config.entryVideoMaxMb ?? 50;
+    const videoHelp = config.fac2027
+      ? `Massimo ${videoMaxMb} MB e 1 minuto e 30 secondi. Se il file supera ${videoMaxMb} MB, esporta il video a una qualità più bassa e riprova.`
+      : `Video · massimo ${videoMaxMb} MB`;
     const completing = config.phase === "registration" && profile.review?.videoStatus === "approved" && profile.review.status !== "withdrawn";
     const card = (kind, label, help, accept) => {
       const file = attachments[kind];
@@ -1384,7 +1388,7 @@
       const duration = kind === "music" && file?.durationSeconds ? ` · durata ${formatDuration(file.durationSeconds)}` : "";
       return `<div class="registration-file-card" data-file-kind="${kind}">
         <div class="registration-file-icon">${kind === "photo" ? "◉" : kind === "music" ? "♫" : kind === "entryVideo" ? "▶" : "▤"}</div>
-        <div><strong>${label}</strong><small>${file ? `${escapeHtml(file.name)} · ${formatBytes(file.size)}${duration}` : help}</small></div>
+        <div><strong>${label}</strong><small>${file ? `${escapeHtml(file.name)} · ${formatBytes(file.size)}${duration}` : help}</small>${file && canUpload && kind === "entryVideo" ? `<small>${help}</small>` : ""}</div>
         ${canUpload ? `<label class="button mini">${file ? "Sostituisci" : "Carica"}<input type="file" data-registration-file="${kind}" accept="${accept}"></label>` : ""}
         ${file?.cloudPath ? `<button class="button mini ghost" type="button" data-athlete-open="${kind}">Apri</button>` : ""}
       </div>`;
@@ -1393,7 +1397,7 @@
       <div class="registration-photo-preview">${attachments.photo?.previewUrl ? `<img id="athletePortalPhoto" src="${attachments.photo.previewUrl}" alt="Foto atleta">` : `<div id="athletePortalPhotoPlaceholder">Foto atleta</div>`}</div>
       <div class="registration-file-list">
         ${card("photo", "Foto di riconoscimento", "JPG, PNG o WEBP · massimo 8 MB", "image/*")}
-        ${partner ? "" : card("entryVideo", "Video entry", "Video · massimo 50 MB", "video/*")}
+        ${partner ? "" : card("entryVideo", "Video entry", videoHelp, "video/*")}
         ${card("medicalCertificate", "Certificato medico agonistico", "PDF o immagine · massimo 15 MB", ".pdf,application/pdf,image/*")}
         ${partner ? "" : card("music", "Musica della performance", "File audio MP3 · massimo 50 MB", "audio/mpeg,audio/mp3,.mp3")}
         ${config.fac2027 && !partner && (completing || attachments.paymentReceipt) ? card("paymentReceipt", "Contabile del bonifico", "PDF, JPG, PNG o WEBP · massimo 8 MB", "application/pdf,image/jpeg,image/png,image/webp") : ""}
@@ -1513,16 +1517,20 @@
       const file = event.target.files?.[0];
       if (!file) return;
       const kind = input.dataset.registrationFile;
-      const limits = { photo: 8, entryVideo: 50, medicalCertificate: 15, music: 50, paymentReceipt: 8 };
+      const limits = { photo: 8, entryVideo: config.entryVideoMaxMb ?? 50, medicalCertificate: 15, music: 50, paymentReceipt: 8 };
       if (file.size > limits[kind] * 1024 * 1024) { showToast(`Il file supera il limite di ${limits[kind]} MB.`); input.value = ""; return; }
       input.disabled = true;
       try {
         const durationSeconds = /^(audio|video)\//.test(file.type) ? await mediaDuration(file) : 0;
+        if (config.fac2027 && kind === "entryVideo") {
+          if (!durationSeconds) throw new Error("Durata del video non leggibile. Riprova con un file MP4.");
+          if (durationSeconds > ScoreFlowRules.facVideoMaxSeconds) throw new Error("Il video entry deve durare al massimo 1 minuto e 30 secondi.");
+        }
         const result = await athleteApi(`/api/athlete/file?kind=${encodeURIComponent(kind)}${athleteId ? `&athleteId=${encodeURIComponent(athleteId)}` : ""}`, {
           method: "POST", headers: { "Content-Type": file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(file.name), "X-Media-Duration": String(durationSeconds || 0) }, body: file
         }, config.tenantKey);
         renderAthletePortal(config, result.account, `${file.name} caricato e associato alla scheda.`, athleteId);
-      } catch (error) { showToast(error.message); input.disabled = false; }
+      } catch (error) { showToast(error.message); input.value = ""; input.disabled = false; }
     }));
     $$('[data-athlete-open]', form).forEach(button => button.addEventListener("click", async () => {
       const opened = window.open("", "_blank");
@@ -3104,11 +3112,11 @@
     if(r?.profile==='custom') return '';
     if (!r?.enabled) return `<article class="dash-card"><h3>Regole della competizione</h3><p>Collega categorie, ammissione e punteggi al regolamento FAC 2027. Le date delle iscrizioni si configurano nella sezione Iscrizioni.</p><button class="button primary" id="facActivate">Prepara profilo FAC 2027</button></article>`;
     const locked=event.scores.length>0;
-    return `<article class="dash-card"><h3>Regole FAC 2027</h3><p>Metodo recuperato dal master di gara: somma dei sei criteri (massimo 60), meno la penalità del giudice, poi media dei totali dei tre giudici. Risultato mostrato con due decimali. Nel master sono presenti penalità inferiori a 1 punto, comprese 0,5 e 0,7.</p><p>Spareggio: Performance generale → Tecnica → Coreografia. Una parità residua mantiene la stessa posizione. Classifiche distinte per disciplina.</p><p>Le verifiche video e requisiti restano affidate alla regia. Sotto il minimo di partecipanti occorre decidere l’accorpamento o l’annullamento; nessun rimborso viene disposto automaticamente.</p>
+    return `<article class="dash-card"><h3>Regole FAC 2027</h3><p>Metodo recuperato dal master di gara: somma dei sei criteri (massimo 60), meno la penalità del giudice, poi media dei totali dei tre giudici. Risultato mostrato con due decimali. Nel master sono presenti penalità inferiori a 1 punto, comprese 0,5 e 0,7.</p><p>Spareggio: Performance generale → Tecnica → Coreografia. Una parità residua mantiene la stessa posizione. Classifiche distinte per disciplina.</p><p>Il video entry può durare al massimo 1 minuto e 30 secondi. Le verifiche video e requisiti restano affidate alla regia. Sotto il minimo di partecipanti occorre decidere l’accorpamento o l’annullamento; nessun rimborso viene disposto automaticamente.</p>
     <form id="facSettings" class="operational-form"><label>Calcolo dei sei criteri<select id="facMode" ${locked?'disabled':''}><option value="average" ${r.criteriaMode==='average'?'selected':''}>Media dei criteri</option><option value="sum" ${r.criteriaMode==='sum'?'selected':''}>Somma dei criteri</option></select></label>
     <label>Calcolo fra giudici<select id="facAggregation" ${locked?'disabled':''}>${['average','sum'].map(v=>`<option value="${v}" ${event.scoring.aggregation===v?'selected':''}>${v==='average'?'Media':'Somma'}</option>`).join('')}</select></label>
     <label><input id="facConfirmed" type="checkbox" ${r.decisionsConfirmed?'checked':''} ${locked?'disabled':''}>Confermo il metodo di calcolo e la penalità sottratta a ogni totale giudice</label>
-    ${[['penaltyMin','Penalità minima',0.5],['penaltyMax','Penalità massima',10],['minimumEntries','Minimo partecipanti per disciplina e categoria',3],['singleFee','Quota singolo (€)',60],['duoFee','Quota duo (€)',100],['coachRatio','Atleti per pass coach',3],['videoMinSeconds','Durata minima video entry (secondi)',90],['maxExtras','Massimo comparse',2]].map(([key,label,def])=>`<label>${label}<input data-fac-setting="${key}" type="number" min="${key.startsWith('penalty')||key.includes('Fee')?'0':'1'}" max="10000" step="${key.startsWith('penalty')?'0.1':'1'}" value="${Number(r[key] ?? def)}" required ${locked?'disabled':''}></label>`).join('')}
+    ${[['penaltyMin','Penalità minima',0.5],['penaltyMax','Penalità massima',10],['minimumEntries','Minimo partecipanti per disciplina e categoria',3],['singleFee','Quota singolo (€)',60],['duoFee','Quota duo (€)',100],['coachRatio','Atleti per pass coach',3],['maxExtras','Massimo comparse',2]].map(([key,label,def])=>`<label>${label}<input data-fac-setting="${key}" type="number" min="${key.startsWith('penalty')||key.includes('Fee')?'0':'1'}" max="10000" step="${key.startsWith('penalty')?'0.1':'1'}" value="${Number(r[key] ?? def)}" required ${locked?'disabled':''}></label>`).join('')}
     ${event.categories.map(c=>`<label>${escapeHtml(c.name)}<select data-fac-category="${escapeHtml(c.id)}" ${locked?'disabled':''}><option value="">Da associare</option>${ScoreFlowRules.catalog.map(spec=>`<option value="${spec.key}" ${r.categories[c.id]===spec.key?'selected':''}>${spec.name}</option>`).join('')}</select></label>`).join('')}
     <button class="button primary" ${locked?'disabled':''}>Salva regole</button></form>
     <p>${locked?'Regole bloccate: sono già presenti voti.':r.decisionsConfirmed?'Metodo di calcolo confermato.':'Metodo non confermato: ripristina o verifica le impostazioni del master FAC 2027.'}</p>

@@ -1375,7 +1375,10 @@
   function athleteRegistrationFiles(config, profile) {
     const attachments = profile.attachments || {};
     const partner = config.fac2027 && profile.duoRole === "partner";
-    const videoDurationHelp = config.fac2027 ? " · durata massima 1:30" : "";
+    const videoMaxMb = config.entryVideoMaxMb ?? 50;
+    const videoHelp = config.fac2027
+      ? `Massimo ${videoMaxMb} MB e 1 minuto e 30 secondi. Se il file supera ${videoMaxMb} MB, esporta il video a una qualità più bassa e riprova.`
+      : `Video · massimo ${videoMaxMb} MB`;
     const completing = config.phase === "registration" && profile.review?.videoStatus === "approved" && profile.review.status !== "withdrawn";
     const card = (kind, label, help, accept) => {
       const file = attachments[kind];
@@ -1385,7 +1388,7 @@
       const duration = kind === "music" && file?.durationSeconds ? ` · durata ${formatDuration(file.durationSeconds)}` : "";
       return `<div class="registration-file-card" data-file-kind="${kind}">
         <div class="registration-file-icon">${kind === "photo" ? "◉" : kind === "music" ? "♫" : kind === "entryVideo" ? "▶" : "▤"}</div>
-        <div><strong>${label}</strong><small>${file ? `${escapeHtml(file.name)} · ${formatBytes(file.size)}${duration}` : help}</small></div>
+        <div><strong>${label}</strong><small>${file ? `${escapeHtml(file.name)} · ${formatBytes(file.size)}${duration}` : help}</small>${file && canUpload && kind === "entryVideo" ? `<small>${help}</small>` : ""}</div>
         ${canUpload ? `<label class="button mini">${file ? "Sostituisci" : "Carica"}<input type="file" data-registration-file="${kind}" accept="${accept}"></label>` : ""}
         ${file?.cloudPath ? `<button class="button mini ghost" type="button" data-athlete-open="${kind}">Apri</button>` : ""}
       </div>`;
@@ -1394,7 +1397,7 @@
       <div class="registration-photo-preview">${attachments.photo?.previewUrl ? `<img id="athletePortalPhoto" src="${attachments.photo.previewUrl}" alt="Foto atleta">` : `<div id="athletePortalPhotoPlaceholder">Foto atleta</div>`}</div>
       <div class="registration-file-list">
         ${card("photo", "Foto di riconoscimento", "JPG, PNG o WEBP · massimo 8 MB", "image/*")}
-        ${partner ? "" : card("entryVideo", "Video entry", `Video · massimo ${config.entryVideoMaxMb ?? 50} MB${videoDurationHelp}`, "video/*")}
+        ${partner ? "" : card("entryVideo", "Video entry", videoHelp, "video/*")}
         ${card("medicalCertificate", "Certificato medico agonistico", "PDF o immagine · massimo 15 MB", ".pdf,application/pdf,image/*")}
         ${partner ? "" : card("music", "Musica della performance", "File audio MP3 · massimo 50 MB", "audio/mpeg,audio/mp3,.mp3")}
         ${config.fac2027 && !partner && (completing || attachments.paymentReceipt) ? card("paymentReceipt", "Contabile del bonifico", "PDF, JPG, PNG o WEBP · massimo 8 MB", "application/pdf,image/jpeg,image/png,image/webp") : ""}

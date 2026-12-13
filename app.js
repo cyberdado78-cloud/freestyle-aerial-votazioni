@@ -1276,7 +1276,7 @@
       }).join("");
       (archived ? archivedCards : pendingCards).push(`<article class="registration-review-card" data-registration-key="${escapeHtml(key)}">
         <div class="registration-review-head"><div><p class="eyebrow">${entry.accountType === "group" ? "Scuola / coach" : "Iscrizione individuale"}</p><h3>${escapeHtml(`${profile.firstName || ""} ${profile.lastName || ""}`.trim())}</h3><small>${escapeHtml(entry.email)} · ${escapeHtml(profile.schoolName || profile.coachName || "Nessun riferimento")}</small></div><span class="state-badge ${review.status === "withdrawn" ? "dns" : inRoster ? "completed" : review.status === "changes-requested" ? "delayed" : "registered"}">${review.status === "withdrawn" ? "Ritirato" : inRoster ? "Nel roster" : review.status === "roster-approved" ? "Trasferimento da verificare" : reviewLabel(review)}</span></div>
-        <div class="registration-review-meta"><div><span>Coach</span><strong>${escapeHtml(profile.coachName || "—")}</strong><small>${escapeHtml(profile.coachPhone || "—")}</small></div><div><span>Disciplina</span><strong>${escapeHtml(profile.discipline || "—")}</strong><small>${escapeHtml(profile.categoryName || categoryName(event, profile.categoryId) || "—")}</small></div><div><span>Pagamento</span><strong>${review.paymentStatus === "received" ? "Ricevuto" : "Da ricevere"}</strong><small>Conferma manuale della regia</small></div></div>
+        <div class="registration-review-meta"><div><span>Coach</span><strong>${escapeHtml(profile.coachName || "—")}</strong><small>${escapeHtml(profile.coachPhone || "—")}</small></div><div><span>Disciplina</span><strong>${escapeHtml(profile.discipline || "—")}</strong><small>${escapeHtml(profile.categoryName || categoryName(event, profile.categoryId) || "—")}</small></div><div><span>Pagamento</span><strong>${review.paymentStatus === "received" ? (review.paymentAmountCents ? `Ricevuto · ${new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" }).format(review.paymentAmountCents / 100)}` : "Ricevuto") : "Da ricevere"}</strong><small>Conferma manuale della regia</small></div></div>
         ${profile.duoCode ? `<p>DUO · ${partner ? "Secondo atleta" : "Referente"} · ${entry.duoPaired ? "Abbinato" : "In attesa"} · <code>${escapeHtml(profile.duoCode)}</code></p>` : ""}
         ${registrations.fac2027 && !archived ? `<details><summary>Scuola o coach di riferimento</summary><div class="operational-form"><label>Scuola <input data-review-school value="${escapeHtml(profile.schoolName || "")}"></label><label>Coach <input data-review-coach value="${escapeHtml(profile.coachName || "")}"></label><button class="button mini ghost review-action" data-action="save-reference" data-key="${escapeHtml(key)}">Salva riferimento</button></div></details>` : ""}
         <div class="registration-checks">${fileState}</div>${event.competitionRules?.enabled ? `<div class="operational-form"><p class="wide">${escapeHtml(ScoreFlowRules.issues(event, profile, entry.createdAt || entry.created_at).join(" "))}</p>${(event.competitionRules.profile==='custom'?[]:[["video","Video: durata, ripresa e livello verificati"],["eligibility","Vittorie precedenti e requisiti verificati"],["duo","Entrambi i componenti del duo verificati"]]).map(([key,label]) => `<label><input type="checkbox" data-fac-check="${key}" ${review.facChecks?.[key] ? "checked" : ""}>${label}</label>`).join("")}</div>` : ""}
@@ -1288,7 +1288,7 @@
           <button class="button mini ghost review-action" data-action="save-review" data-key="${escapeHtml(key)}">Salva categoria e note</button>
           ${partner ? "" : `<button class="button mini ${review.videoStatus === "approved" ? "success" : "primary"} review-action" data-action="approve-video" data-key="${escapeHtml(key)}" ${registrations.fac2027 && (!profile.attachments?.entryVideo || waitingForPartner || preRegistrationActive) ? "disabled" : ""}>${review.videoStatus === "approved" ? "Video approvato" : "Approva video"}</button>
           <button class="button mini warning review-action" data-action="request-video" data-key="${escapeHtml(key)}">Richiedi correzione</button>
-          <button class="button mini ghost review-action" data-action="${review.paymentStatus === "received" ? "mark-unpaid" : "mark-paid"}" data-key="${escapeHtml(key)}" ${registrations.fac2027 && review.paymentStatus !== "received" && (!profile.attachments?.paymentReceipt || review.videoStatus !== "approved" || review.status === "withdrawn" || waitingForPartner) ? "disabled" : ""}>${review.paymentStatus === "received" ? "Annulla pagamento" : "Segna pagamento"}</button>`}
+          <button class="button mini ghost review-action" data-action="${review.paymentStatus === "received" ? "mark-unpaid" : "mark-paid"}" data-key="${escapeHtml(key)}" ${registrations.fac2027 && (review.status === "withdrawn" || (review.paymentStatus === "received" ? review.status === "roster-approved" : waitingForPartner)) ? "disabled" : ""}>${review.paymentStatus === "received" ? "Annulla pagamento" : "Segna pagamento"}</button>`}
           <button class="button mini success review-action" data-action="approve-roster" data-key="${escapeHtml(key)}" ${complete && !inRoster && review.status !== "withdrawn" ? "" : "disabled"}>${inRoster ? "✓ Nel roster" : "Approva e aggiungi al roster"}</button>
           <button class="button mini danger review-action" data-action="${review.status === "withdrawn" ? "restore" : "withdraw"}" data-key="${escapeHtml(key)}">${review.status === "withdrawn" ? "Ripristina" : "Ritirato"}</button>
         </div>
@@ -1340,6 +1340,17 @@
         try {
           await reviewRegistration(organization, entry, action, { schoolName: $("[data-review-school]", card).value, coachName: $("[data-review-coach]", card).value });
           renderRegistrations(organization, "Riferimento aggiornato.");
+        } catch (error) { showToast(error.message); button.disabled = false; }
+        return;
+      }
+      if (registrations.fac2027 && ["mark-paid", "mark-unpaid"].includes(action)) {
+        const athleteName = `${entry.profile.firstName} ${entry.profile.lastName}`;
+        const amount = entry.profile.duoRole === "lead" ? 100 : 60;
+        if (!confirm(action === "mark-paid" ? `Confermi un accredito di ${amount} € per ${athleteName}?` : `Annullare la registrazione del pagamento per ${athleteName}?`)) return;
+        button.disabled = true;
+        try {
+          await reviewRegistration(organization, entry, action);
+          renderRegistrations(organization, action === "mark-paid" ? "Pagamento registrato." : "Registrazione del pagamento annullata.");
         } catch (error) { showToast(error.message); button.disabled = false; }
         return;
       }
@@ -1645,7 +1656,7 @@
         : { firstName, lastName, birthDate, birthPlace, gender, nationality, taxCode, phone, address, postalCode, city, province, schoolName, coachName, coachPhone });
       const review = formProfile.review || {};
       const selectedForPayment = config.fac2027 && config.phase === "registration" && review.videoStatus === "approved" && review.status !== "withdrawn";
-      const paymentConfirmed = review.paymentStatus === "received" && Boolean(formProfile.attachments?.paymentReceipt?.cloudPath);
+      const paymentConfirmed = review.paymentStatus === "received" && review.videoStatus === "approved" && Boolean(formProfile.attachments?.paymentReceipt?.cloudPath);
       let registrationStatus = account.status === "registered" ? "iscritto" : "preiscritto";
       const duo = formProfile.duoCode && (account.duoStates?.[formProfile.duoCode] || {});
       const duoPartner = formProfile.duoRole === "partner";
@@ -1658,6 +1669,7 @@
       if (review.status === "roster-approved") registrationStatus = "approvato nel roster";
       if (duo && !duo.paired) registrationStatus = "DUO in attesa di abbinamento · posto non riservato";
       else if (duo?.paymentConfirmed) registrationStatus = "iscrizione confermata";
+      else if (duo?.paymentReceived || (!duo && review.paymentStatus === "received" && !paymentConfirmed && review.status !== "roster-approved")) registrationStatus += " · pagamento ricevuto";
       else if (duo?.receiptSubmitted) registrationStatus = "contabile in verifica";
       if (review.status === "withdrawn") registrationStatus = "ritirato";
       const reservationPanel = config.fac2027 ? `<section class="athlete-review-message ${videoSubmitted ? "success" : "warning"}"><strong>${videoSubmitted ? "Posto riservato" : "Posto non ancora riservato"}</strong><p>${videoSubmitted ? "Il video entry è stato caricato: la coreografia occupa ora un posto nella disciplina scelta." : "La creazione della scheda non blocca un posto. Completa la preiscrizione e carica il video entry: solo allora la coreografia verrà conteggiata tra gli 80 posti del cerchio o i 120 dei tessuti."}</p></section>` : "";
@@ -1666,7 +1678,7 @@
       const fields = config.fac2027 && !profileOpen
         ? `<fieldset class="athlete-registration-form registration-locked-fields wide" disabled>${profileFields}</fieldset>`
         : profileFields;
-      const paymentPanel = selectedForPayment ? `<section class="athlete-review-message success"><strong>Iscrizione definitiva e pagamento</strong><p>Versa la quota con un bonifico a Freestyle Academy A.S.D. Trovi l’IBAN nel <a href="https://www.freestyle-academy.it/fac-2027" target="_blank" rel="noopener">regolamento FAC 2027</a>. La quota è di 60 € per il singolo e di 100 € per il DUO. Carica la contabile nella tua scheda. L’organizzazione confermerà l’iscrizione dopo aver verificato l’accredito.</p></section>` : "";
+      const paymentPanel = selectedForPayment && review.paymentStatus !== "received" && !duo?.paymentReceived ? `<section class="athlete-review-message success"><strong>Iscrizione definitiva e pagamento</strong><p>Versa la quota con un bonifico a Freestyle Academy A.S.D. Trovi l’IBAN nel <a href="https://www.freestyle-academy.it/fac-2027" target="_blank" rel="noopener">regolamento FAC 2027</a>. La quota è di 60 € per il singolo e di 100 € per il DUO. Carica la contabile nella tua scheda. L’organizzazione confermerà l’iscrizione dopo aver verificato l’accredito.</p></section>` : "";
       const lockedMessage = config.fac2027
         ? '<strong>Per modificare i dati o sostituire un file scrivi a <a href="mailto:freestyleaerialcompetition@gmail.com">freestyleaerialcompetition@gmail.com</a>.</strong>'
         : open ? "<strong>I dati gara sono bloccati; puoi ancora caricare i documenti mancanti.</strong>" : "<strong>Il termine per le modifiche è scaduto.</strong>";

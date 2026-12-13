@@ -134,6 +134,8 @@ function cleanProfile(value = {}) {
     status: String(reviewValue.status || 'submitted').slice(0, 40),
     videoStatus: String(reviewValue.videoStatus || 'pending').slice(0, 40),
     paymentStatus: String(reviewValue.paymentStatus || 'pending').slice(0, 40),
+    paymentAmountCents: Number.isSafeInteger(reviewValue.paymentAmountCents) && reviewValue.paymentAmountCents > 0 ? reviewValue.paymentAmountCents : null,
+    paymentRecordedAt: String(reviewValue.paymentRecordedAt || '').slice(0, 40),
     requestedCategoryId: String(reviewValue.requestedCategoryId || value.categoryId || '').slice(0, 140),
     assignedCategoryId: String(reviewValue.assignedCategoryId || '').slice(0, 140),
     reason: String(reviewValue.reason || '').trim().slice(0, 1200),
@@ -505,13 +507,13 @@ async function presentAthleteAccount(supabase, account, tenantKey) {
     const lead = members.find(entry => entry.profile.duoRole === 'lead')?.profile;
     return [code, { paired: members.length === 2, videoSubmitted: Boolean(lead?.attachments?.entryVideo?.cloudPath),
       videoApproved: lead?.review?.videoStatus === 'approved', receiptSubmitted: Boolean(lead?.attachments?.paymentReceipt?.cloudPath),
-      paymentConfirmed: Boolean(lead && registrationPaymentConfirmed(lead, true)) }];
+      paymentReceived: lead?.review?.paymentStatus === 'received', paymentConfirmed: Boolean(lead && registrationPaymentConfirmed(lead, true)) }];
   })));
   return account;
 }
 
 function registrationPaymentConfirmed(profile, fac2027) {
-  return profile.review?.paymentStatus === 'received' && (!fac2027 || Boolean(profile.attachments?.paymentReceipt?.cloudPath));
+  return profile.review?.paymentStatus === 'received' && (!fac2027 || (profile.review.videoStatus === 'approved' && Boolean(profile.attachments?.paymentReceipt?.cloudPath)));
 }
 
 function duoPartnerMissing(lead, partner) {
@@ -1443,9 +1445,10 @@ async function handleApi(request, response, requestUrl) {
       sendJson(response, 200, { registration: { id: row.id, athleteId: next.id, profile: next } });
       return true;
     }
-    const review = { ...(profile.review || {}), reviewedAt: now, notificationPending: true };
+    const previousReview = profile.review;
+    const review = { ...previousReview, reviewedAt: now, notificationPending: true };
     review.notifications = Array.isArray(review.notifications) ? review.notifications : [];
-    if (body.categoryId) {
+    if (body.categoryId && !['mark-paid', 'mark-unpaid'].includes(action)) {
       review.requestedCategoryId = review.requestedCategoryId || profile.categoryId;
       review.assignedCategoryId = String(body.categoryId).slice(0, 140);
       profile.categoryId = review.assignedCategoryId;
@@ -1478,8 +1481,29 @@ async function handleApi(request, response, requestUrl) {
     if (fac2027 && action === 'approve-video' && registrationPhase(event.registration) === 'pre-registration') {
       throw accountFailure('Conferma la selezione dopo la chiusura delle preiscrizioni.', 409, 'pre-registration-open');
     }
-    if (fac2027 && action === 'mark-paid' && (!profile.attachments?.paymentReceipt?.cloudPath || review.videoStatus !== 'approved' || review.status === 'withdrawn')) {
-      sendJson(response, 409, { error: 'payment-receipt-required', message: 'Per confermare il pagamento servono un video approvato e la contabile del bonifico.' }); return true;
+    if (fac2027 && ['mark-paid', 'mark-unpaid'].includes(action)) {
+      if (profile.review.status === 'withdrawn' || (action === 'mark-unpaid' && profile.review.status === 'roster-approved')) {
+        throw accountFailure('La scheda non consente questa modifica al pagamento.', 409);
+      }
+      const paymentReview = { ...previousReview };
+      if (action === 'mark-paid') {
+        paymentReview.paymentStatus = 'received';
+        paymentReview.paymentAmountCents = profile.duoRole === 'lead' ? 10000 : 6000;
+        paymentReview.paymentRecordedAt = previousReview?.paymentRecordedAt || now;
+      } else {
+        paymentReview.paymentStatus = 'pending';
+        paymentReview.paymentAmountCents = null;
+        paymentReview.paymentRecordedAt = '';
+      }
+      profile.review = paymentReview;
+      const next = replaceAccountAthlete(accountProfile, profile);
+      const { data: updated, error: updateError } = await auth.supabase.from(registrationTable)
+        .update({ profile_json: next, updated_at: now })
+        .eq('tenant_key', adminRoute.tenantKey).eq('id', row.id).eq('updated_at', row.updated_at).select('id').maybeSingle();
+      if (updateError) throw databaseError(updateError);
+      if (!updated) throw accountFailure('La scheda è stata aggiornata. Ricarica la pagina e riprova.', 409, 'registration-changed');
+      sendJson(response, 200, { registration: { id: row.id, athleteId: profile.id, profile, completeness: registrationCompleteness(profile, true) } });
+      return true;
     }
     if (body.facChecks && event.competitionRules?.enabled) review.facChecks = { video: body.facChecks.video === true, eligibility: body.facChecks.eligibility === true, duo: body.facChecks.duo === true };
     const completeness = registrationCompleteness(profile, fac2027);

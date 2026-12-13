@@ -125,3 +125,64 @@ test('archive hides confirmed entries and their partners from the active list wi
   assert.equal(order.archivedRegistration({ profile: { review: { status: 'roster-approved' } } }, false, new Set()), false);
   assert.equal(order.archivedRegistration({ profile: { review: { status: 'withdrawn' } } }, false, new Set()), true);
 });
+
+test('an organizer can record the FAC fee before video approval and without a receipt', async () => {
+  const source = readFileSync('server.js', 'utf8');
+  const start = source.indexOf("  if (adminRoute && adminRoute.action === 'registrations' && request.method === 'POST')");
+  const end = source.indexOf("  if (adminRoute && adminRoute.action === 'license/activate'", start);
+  const originalReview = { status: 'submitted', videoStatus: 'pending', paymentStatus: 'pending', reason: 'Existing review note' };
+  const row = { id: 'group', event_id: 'event', updated_at: 'original', profile_json: {
+    athletes: [
+      { id: 'selected', categoryId: 'original-category', attachments: {}, review: originalReview },
+      { id: 'sibling', review: { paymentStatus: 'pending' } }
+    ]
+  } };
+  let saved;
+  let response;
+  let requestedAction = 'mark-paid';
+  let matchesRevision = true;
+  const client = { from: () => ({
+    select() { return this; },
+    eq(key, value) { if (key === 'updated_at') assert.equal(value, row.updated_at); return this; },
+    update(value) { saved = value; return this; },
+    async maybeSingle() { return { data: saved ? (matchesRevision ? { id: row.id } : null) : row }; }
+  }) };
+  const context = {
+    adminRoute: { action: 'registrations', tenantKey: 'fac' }, request: { method: 'POST' }, response: {},
+    registrationTable: 'registrations', authenticatedTenant: async () => ({ supabase: client }),
+    readJsonBody: async () => ({ registrationId: row.id, athleteId: 'selected', action: requestedAction, categoryId: 'ignore-caller-category' }),
+    cleanAccountProfile: structuredClone,
+    findAccountAthlete: (group, id) => group.athletes.find(item => item.id === id),
+    readTenant: async () => ({ state_json: { events: [{ id: row.event_id }] } }), stateFromRow: value => value,
+    isFac2027: () => true,
+    replaceAccountAthlete: (group, athlete) => ({ athletes: group.athletes.map(item => item.id === athlete.id ? athlete : item) }),
+    registrationCompleteness: profile => ({ complete: profile.review.videoStatus === 'approved' }),
+    sendJson: (_response, status, body) => { response = { status, body }; },
+    accountFailure: (message, status, code) => Object.assign(new Error(message), { status, code })
+  };
+  const handler = vm.runInNewContext(`(async () => { ${source.slice(start, end)} })`, context);
+  await handler();
+  assert.equal(response.status, 200);
+  assert.equal(response.body.registration.completeness.complete, false);
+  const [selected, sibling] = saved.profile_json.athletes;
+  assert.equal(selected.categoryId, 'original-category');
+  assert.equal(selected.review.videoStatus, 'pending');
+  assert.equal(selected.review.reason, 'Existing review note');
+  assert.equal(selected.review.paymentStatus, 'received');
+  assert.equal(selected.review.paymentAmountCents, 6000);
+  assert.ok(Number.isFinite(Date.parse(selected.review.paymentRecordedAt)));
+  assert.equal(sibling.review.paymentStatus, 'pending');
+  row.profile_json = saved.profile_json;
+  saved = null;
+  await handler();
+  assert.equal(saved.profile_json.athletes[0].review.paymentRecordedAt, selected.review.paymentRecordedAt);
+  saved = null;
+  matchesRevision = false;
+  await assert.rejects(handler(), { status: 409, code: 'registration-changed' });
+  saved = null;
+  matchesRevision = true;
+  requestedAction = 'mark-unpaid';
+  await handler();
+  assert.equal(saved.profile_json.athletes[0].review.paymentStatus, 'pending');
+  assert.equal(saved.profile_json.athletes[0].review.paymentAmountCents, null);
+});

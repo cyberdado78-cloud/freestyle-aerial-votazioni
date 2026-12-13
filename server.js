@@ -513,7 +513,7 @@ async function presentAthleteAccount(supabase, account, tenantKey) {
 }
 
 function registrationPaymentConfirmed(profile, fac2027) {
-  return profile.review?.paymentStatus === 'received' && (!fac2027 || (profile.review.videoStatus === 'approved' && Boolean(profile.attachments?.paymentReceipt?.cloudPath)));
+  return profile.review?.paymentStatus === 'received' && (!fac2027 || profile.review.videoStatus === 'approved');
 }
 
 function duoPartnerMissing(lead, partner) {
@@ -547,7 +547,6 @@ function registrationCompleteness(profile, fac2027 = false) {
   const missing = [];
   if (review.videoStatus !== 'approved') missing.push('video entry approvato');
   if (review.paymentStatus !== 'received') missing.push('pagamento');
-  if (fac2027 && !attachments.paymentReceipt?.cloudPath) missing.push('contabile del bonifico');
   if (fac2027) {
     const reference = referenceMissing(profile);
     if (reference) missing.push(reference);
@@ -574,7 +573,8 @@ function canUploadAthleteFile(event, tenantKey, profile, kind) {
   if (!isFac2027(tenantKey, event)) {
     return kind !== 'paymentReceipt' && ['pre-registration', 'registration'].includes(phase);
   }
-  if (profile.review?.status === 'withdrawn' || (profile.duoRole === 'partner' && ['entryVideo', 'music', 'paymentReceipt'].includes(kind))) return false;
+  if (profile.review?.status === 'withdrawn' || (profile.review?.status === 'roster-approved' && kind !== 'paymentReceipt')
+    || (profile.duoRole === 'partner' && ['entryVideo', 'music', 'paymentReceipt'].includes(kind))) return false;
   if (phase === 'pre-registration') return kind !== 'paymentReceipt';
   return phase === 'registration' && profile.review?.videoStatus === 'approved'
     && profile.review.status !== 'withdrawn' && ['music', 'paymentReceipt'].includes(kind)
@@ -1346,7 +1346,13 @@ async function handleApi(request, response, requestUrl) {
       profile.registeredAt = existing.registeredAt || account.created_at;
       profile.attachments = existing.attachments || profile.attachments;
       profile.performanceDuration = Math.round(Number(profile.attachments.music?.durationSeconds) || 0);
-      if (!fac2027 || (profile.categoryId === existing.categoryId && profile.discipline === existing.discipline)) profile.review = existing.review || profile.review;
+      if (!fac2027 || (profile.categoryId === existing.categoryId && profile.discipline === existing.discipline)) {
+        profile.review = existing.review || profile.review;
+      } else {
+        profile.review.paymentStatus = existing.review.paymentStatus;
+        profile.review.paymentAmountCents = existing.review.paymentAmountCents;
+        profile.review.paymentRecordedAt = existing.review.paymentRecordedAt;
+      }
       savedProfile = replaceAccountAthlete(accountProfile, profile);
     }
     let update = supabase.from(registrationTable).update({ profile_json: savedProfile, updated_at: new Date().toISOString() }).eq('id', account.id);
@@ -1478,8 +1484,12 @@ async function handleApi(request, response, requestUrl) {
     if (fac2027 && action === 'approve-video' && !profile.attachments?.entryVideo?.cloudPath) {
       throw accountFailure('Carica il video entry prima di approvarlo.', 409, 'video-required');
     }
-    if (fac2027 && action === 'approve-video' && registrationPhase(event.registration) === 'pre-registration') {
-      throw accountFailure('Conferma la selezione dopo la chiusura delle preiscrizioni.', 409, 'pre-registration-open');
+    if (fac2027 && action === 'approve-video' && ['withdrawn', 'roster-approved'].includes(previousReview?.status)) {
+      throw accountFailure('La scheda non consente modifiche al video.', 409);
+    }
+    const earlyVideoApproval = fac2027 && action === 'approve-video' && registrationPhase(event.registration) === 'pre-registration';
+    if (earlyVideoApproval && body.entryVideoPath !== profile.attachments.entryVideo.cloudPath) {
+      throw accountFailure('Il video è stato aggiornato. Ricarica la scheda e controlla il nuovo video.', 409, 'registration-changed');
     }
     if (fac2027 && ['mark-paid', 'mark-unpaid'].includes(action)) {
       if (profile.review.status === 'withdrawn' || (action === 'mark-unpaid' && profile.review.status === 'roster-approved')) {
@@ -1517,15 +1527,15 @@ async function handleApi(request, response, requestUrl) {
       profile.review.rosterSyncedAt = now;
     }
 
-    const mailSettings = await readEmailSettings(auth, adminRoute.tenantKey);
-    const transport = await organizationEmailTransport(mailSettings, auth, adminRoute.tenantKey);
+    const mailSettings = earlyVideoApproval ? null : await readEmailSettings(auth, adminRoute.tenantKey);
+    const transport = earlyVideoApproval ? null : await organizationEmailTransport(mailSettings, auth, adminRoute.tenantKey);
     const emailContext = { organizationName: tenantState.name || 'ScoreFlow', eventName: event.name || 'competizione', reason: review.reason, categoryName: String(body.categoryName || profile.categoryName || ''), missing: completeness.missing, language: normalizeLanguage(profile.preferredLanguage || tenantState.language) };
     if (action === 'send-notification') {
       const notificationId = String(body.notificationId || '');
       const index = notificationId ? review.notifications.findIndex(item => item.id === notificationId) : review.notifications.length - 1;
       if (index < 0) { sendJson(response, 404, { error: 'notification-not-found', message: 'Comunicazione non trovata.' }); return true; }
       review.notifications[index] = await deliverNotification(row.email, { ...review.notifications[index], deliveryStatus: 'pending', error: '' }, emailContext, transport);
-    } else {
+    } else if (!earlyVideoApproval) {
       const created = notificationForAction(action, profile, emailContext);
       if (created) review.notifications.push(await deliverNotification(row.email, created, emailContext, transport));
     }
@@ -1533,8 +1543,12 @@ async function handleApi(request, response, requestUrl) {
     review.notificationPending = review.notifications.some(item => item.deliveryStatus !== 'sent');
     profile.review = review;
     const savedProfile = replaceAccountAthlete(accountProfile, profile);
-    const { data: updated, error: updateError } = await auth.supabase.from(registrationTable).update({ profile_json: savedProfile, updated_at: now }).eq('id', row.id).select('id,email,updated_at').single();
+    let save = auth.supabase.from(registrationTable).update({ profile_json: savedProfile, updated_at: now })
+      .eq('tenant_key', adminRoute.tenantKey).eq('id', row.id);
+    if (earlyVideoApproval) save = save.eq('updated_at', row.updated_at);
+    const { data: updated, error: updateError } = await save.select('id,email,updated_at').maybeSingle();
     if (updateError) throw databaseError(updateError);
+    if (!updated) throw accountFailure('La scheda è stata aggiornata. Ricarica la pagina e riprova.', 409, 'registration-changed');
     const partnerName = action === 'approve-roster' && partner ? `${partner.firstName} ${partner.lastName}`.trim() : '';
     sendJson(response, 200, { registration: { ...updated, athleteId: profile.id, profile, partnerName, completeness }, emailConfigured: Boolean(transport) });
     return true;

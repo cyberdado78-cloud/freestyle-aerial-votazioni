@@ -175,12 +175,23 @@ const cases=[
   const partner=accounts.find(a=>a.email==='partner@example.invalid');
   partner.profile_json.schoolName=''; // A legacy/incomplete entry can still be in the archive or import.
   partner.profile_json.attachments={photo:{},medicalCertificate:{}};
-  Object.assign(lead.profile_json,{attachments:{photo:{},medicalCertificate:{},music:{},paymentReceipt:{cloudPath:'test-only'}},review:{videoStatus:'approved',paymentStatus:'received'}});
-  event.registration.preRegistrationClosesAt=new Date(Date.now()-1000).toISOString();
+  Object.assign(lead.profile_json,{attachments:{entryVideo:{cloudPath:'test-video'},photo:{},medicalCertificate:{},music:{}},review:{videoStatus:'pending',paymentStatus:'received',paymentAmountCents:10000}});
   const review=(row,action,fields={})=>api('POST',`/api/tenants/${tenantKey}/registrations`,{registrationId:row.id,athleteId:row.profile_json.id,action,...fields},cookie);
+  assert.equal((await review(lead,'approve-video',{entryVideoPath:'outdated-video'})).body.error,'registration-changed');
+  const mailCount=providerCalls.length;
+  const video=await review(lead,'approve-video',{entryVideoPath:'test-video'});
+  assert.equal(video.status,200);
+  assert.equal(video.body.registration.profile.review.videoStatus,'approved');
+  assert.equal(video.body.registration.profile.review.paymentAmountCents,10000);
+  assert.equal(providerCalls.length,mailCount);
   const blocked=await review(lead,'approve-roster');
   assert.equal(blocked.status,409);assert.match(blocked.body.message,/riferimento del secondo atleta/);
   assert.equal((await review(partner,'save-reference',{schoolName:'QA school'})).status,200);
+  const paidReview=structuredClone(lead.profile_json.review);
+  lead.profile_json.review.paymentStatus='pending';
+  const unpaid=await review(lead,'approve-roster');
+  assert.equal(unpaid.status,409);assert.match(unpaid.body.message,/pagamento/);
+  lead.profile_json.review=paidReview;
   const approved=await review(lead,'approve-roster');
   assert.equal(approved.status,200);assert.equal(approved.body.registration.profile.review.status,'roster-approved');
   assert.equal(approved.body.registration.partnerName,'QA FAC');

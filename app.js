@@ -1235,7 +1235,6 @@
   async function renderRegistrations(organization, message = "") {
     const event = ensureEventData(organization.events[0]);
     const registration = event.registration;
-    const preRegistrationActive = registration.enabled && Date.parse(registration.preRegistrationOpensAt || 0) <= Date.now() && Date.parse(registration.preRegistrationClosesAt || 0) >= Date.now();
     $("#moduleContent").innerHTML = `<article class="dash-card loading-state" aria-busy="true"><span class="loading-indicator" aria-hidden="true"></span><div><h3>Prepariamo le tue iscrizioni</h3><p>Caricamento delle schede e delle preferenze email…</p></div></article>`;
     const [registrationsResult, emailResult] = await Promise.allSettled([adminRegistrations(organization), emailSettingsRequest(organization)]);
     const registrations = registrationsResult.status === "fulfilled" ? registrationsResult.value : {};
@@ -1286,7 +1285,7 @@
           ${profile.attachments?.entryVideo ? `<button class="button mini ghost review-open-video" data-key="${escapeHtml(key)}">Apri video</button>` : ""}
           ${profile.attachments?.paymentReceipt ? `<button class="button mini ghost review-open-receipt" data-key="${escapeHtml(key)}">Apri contabile</button>` : ""}
           <button class="button mini ghost review-action" data-action="save-review" data-key="${escapeHtml(key)}">Salva categoria e note</button>
-          ${partner ? "" : `<button class="button mini ${review.videoStatus === "approved" ? "success" : "primary"} review-action" data-action="approve-video" data-key="${escapeHtml(key)}" ${registrations.fac2027 && (!profile.attachments?.entryVideo || waitingForPartner || preRegistrationActive) ? "disabled" : ""}>${review.videoStatus === "approved" ? "Video approvato" : "Approva video"}</button>
+          ${partner ? "" : `<button class="button mini ${review.videoStatus === "approved" ? "success" : "primary"} review-action" data-action="approve-video" data-key="${escapeHtml(key)}" ${registrations.fac2027 && (!profile.attachments?.entryVideo || waitingForPartner || ["withdrawn", "roster-approved"].includes(review.status)) ? "disabled" : ""}>${review.videoStatus === "approved" ? "Video approvato" : "Approva video"}</button>
           <button class="button mini warning review-action" data-action="request-video" data-key="${escapeHtml(key)}">Richiedi correzione</button>
           <button class="button mini ghost review-action" data-action="${review.paymentStatus === "received" ? "mark-unpaid" : "mark-paid"}" data-key="${escapeHtml(key)}" ${registrations.fac2027 && (review.status === "withdrawn" || (review.paymentStatus === "received" ? review.status === "roster-approved" : waitingForPartner)) ? "disabled" : ""}>${review.paymentStatus === "received" ? "Annulla pagamento" : "Segna pagamento"}</button>`}
           <button class="button mini success review-action" data-action="approve-roster" data-key="${escapeHtml(key)}" ${complete && !inRoster && review.status !== "withdrawn" ? "" : "disabled"}>${inRoster ? "✓ Nel roster" : "Approva e aggiungi al roster"}</button>
@@ -1358,13 +1357,13 @@
       if (action === "withdraw" && !confirm(`Segnare ${entry.profile.firstName} ${entry.profile.lastName} come ritirato? La scheda resterà archiviata.`)) return;
       button.disabled = true;
       try {
-        const updated = await reviewRegistration(organization, entry, action, { facChecks: Object.fromEntries($$("[data-fac-check]", card).map(input => [input.dataset.facCheck, input.checked])), reason, categoryId, categoryName: categoryName(event, categoryId), notificationId: button.dataset.notificationId || "" });
+        const updated = await reviewRegistration(organization, entry, action, { facChecks: Object.fromEntries($$("[data-fac-check]", card).map(input => [input.dataset.facCheck, input.checked])), reason, categoryId, categoryName: categoryName(event, categoryId), ...(action === "approve-video" ? { entryVideoPath: entry.profile.attachments?.entryVideo?.cloudPath } : {}), notificationId: button.dataset.notificationId || "" });
         if (action === "approve-roster") {
           registrationToParticipant(event, { ...entry, ...updated, fac2027: registrations.fac2027, profile: updated.profile, athleteId: updated.athleteId });
           if (!ScoreFlowStartOrder.apply(event)) event.participants.forEach((item, index) => { item.order = index + 1; });
           saveRuntime(organization);
         }
-        renderRegistrations(organization, action === "approve-roster" ? "Iscrizione approvata, atleta aggiunto al roster e comunicazione registrata." : action === "send-notification" ? "Nuovo tentativo di invio completato." : "Revisione salvata e comunicazione registrata nello storico.");
+        renderRegistrations(organization, action === "approve-roster" ? "Iscrizione approvata, atleta aggiunto al roster e comunicazione registrata." : action === "send-notification" ? "Nuovo tentativo di invio completato." : action === "approve-video" ? "Video approvato." : "Revisione salvata e comunicazione registrata nello storico.");
       } catch (error) { showToast(error.message); button.disabled = false; }
     }));
   }
@@ -1407,7 +1406,7 @@
     const card = (kind, label, help, accept) => {
       const file = attachments[kind];
       const canUpload = config.fac2027
-        ? profile.review?.status !== "withdrawn" && ((config.phase === "pre-registration" && kind !== "paymentReceipt") || (completing && !file && ["music", "paymentReceipt"].includes(kind)))
+        ? (profile.review?.status !== "withdrawn" && (profile.review?.status !== "roster-approved" || kind === "paymentReceipt")) && ((config.phase === "pre-registration" && kind !== "paymentReceipt") || (completing && !file && ["music", "paymentReceipt"].includes(kind)))
         : ["pre-registration", "registration"].includes(config.phase);
       const duration = kind === "music" && file?.durationSeconds ? ` · durata ${formatDuration(file.durationSeconds)}` : "";
       return `<div class="registration-file-card" data-file-kind="${kind}">
@@ -1656,7 +1655,7 @@
         : { firstName, lastName, birthDate, birthPlace, gender, nationality, taxCode, phone, address, postalCode, city, province, schoolName, coachName, coachPhone });
       const review = formProfile.review || {};
       const selectedForPayment = config.fac2027 && config.phase === "registration" && review.videoStatus === "approved" && review.status !== "withdrawn";
-      const paymentConfirmed = review.paymentStatus === "received" && review.videoStatus === "approved" && Boolean(formProfile.attachments?.paymentReceipt?.cloudPath);
+      const paymentConfirmed = review.paymentStatus === "received" && review.videoStatus === "approved";
       let registrationStatus = account.status === "registered" ? "iscritto" : "preiscritto";
       const duo = formProfile.duoCode && (account.duoStates?.[formProfile.duoCode] || {});
       const duoPartner = formProfile.duoRole === "partner";
@@ -1665,11 +1664,12 @@
       if (config.fac2027) registrationStatus = videoSubmitted
         ? `posto riservato · video ${videoApproved ? "approvato" : "da verificare"}`
         : "posto non ancora riservato";
-      if (config.fac2027 && formProfile.attachments?.paymentReceipt) registrationStatus = paymentConfirmed ? "iscrizione confermata" : "contabile in verifica";
+      if (config.fac2027 && config.phase !== "pre-registration" && paymentConfirmed) registrationStatus = "iscrizione confermata";
+      else if (config.fac2027 && formProfile.attachments?.paymentReceipt && review.paymentStatus !== "received") registrationStatus = "contabile in verifica";
       if (review.status === "roster-approved") registrationStatus = "approvato nel roster";
       if (duo && !duo.paired) registrationStatus = "DUO in attesa di abbinamento · posto non riservato";
-      else if (duo?.paymentConfirmed) registrationStatus = "iscrizione confermata";
-      else if (duo?.paymentReceived || (!duo && review.paymentStatus === "received" && !paymentConfirmed && review.status !== "roster-approved")) registrationStatus += " · pagamento ricevuto";
+      else if (duo?.paymentConfirmed && config.phase !== "pre-registration" && review.status !== "roster-approved") registrationStatus = "iscrizione confermata";
+      else if (review.status !== "roster-approved" && (duo?.paymentReceived || (!duo && review.paymentStatus === "received" && (!paymentConfirmed || config.phase === "pre-registration")))) registrationStatus += " · pagamento ricevuto";
       else if (duo?.receiptSubmitted) registrationStatus = "contabile in verifica";
       if (review.status === "withdrawn") registrationStatus = "ritirato";
       const reservationPanel = config.fac2027 ? `<section class="athlete-review-message ${videoSubmitted ? "success" : "warning"}"><strong>${videoSubmitted ? "Posto riservato" : "Posto non ancora riservato"}</strong><p>${videoSubmitted ? "Il video entry è stato caricato: la coreografia occupa ora un posto nella disciplina scelta." : "La creazione della scheda non blocca un posto. Completa la preiscrizione e carica il video entry: solo allora la coreografia verrà conteggiata tra gli 80 posti del cerchio o i 120 dei tessuti."}</p></section>` : "";

@@ -43,6 +43,9 @@ test('server uses the rule at signup, update and roster approval, including the 
   assert.equal(validAthleteSubmission(response, { ...athlete, ...adult }, false), false);
   const lead = { ...adult, duoCode: 'test', attachments: docs, review: { paymentStatus: 'received', videoStatus: 'approved' } };
   assert.equal(registrationCompleteness(lead, true).complete, true);
+  const exempt = { ...lead, attachments: { ...docs, medicalCertificate: undefined }, review: { ...lead.review, medicalCertificateExemptAt: fixedDate.toISOString() } };
+  assert.equal(registrationCompleteness(exempt, true).complete, true);
+  assert.equal(registrationCompleteness(exempt, false).complete, false);
   assert.equal(registrationCompleteness({ ...lead, ...minor }, true).complete, false);
   assert.deepEqual([...duoPartnerMissing(lead, { ...minor, attachments: docs })], ['scuola o coach di riferimento del secondo atleta']);
   assert.deepEqual([...duoPartnerMissing(lead, { ...minor, coachName: 'QA coach', attachments: docs })], []);
@@ -124,6 +127,7 @@ test('archive hides confirmed entries and their partners from the active list wi
   assert.equal(order.archivedRegistration({ profile: {} }, true, new Set()), true);
   assert.equal(order.archivedRegistration({ profile: { review: { status: 'roster-approved' } } }, false, new Set()), false);
   assert.equal(order.archivedRegistration({ profile: { review: { status: 'withdrawn' } } }, false, new Set()), true);
+  assert.equal(order.archivedRegistration({ profile: { review: { status: 'duplicate' } } }, false, new Set()), true);
 });
 
 test('an organizer can record the FAC fee before video approval and without a receipt', async () => {

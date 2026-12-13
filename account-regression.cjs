@@ -174,7 +174,7 @@ const cases=[
   assert.equal((await enroll('partner',{...athlete,schoolName:'QA school',duoJoinCode:lead.profile_json.duoCode})).status,201);
   const partner=accounts.find(a=>a.email==='partner@example.invalid');
   partner.profile_json.schoolName=''; // A legacy/incomplete entry can still be in the archive or import.
-  partner.profile_json.attachments={photo:{},medicalCertificate:{}};
+  partner.profile_json.attachments={photo:{}};
   Object.assign(lead.profile_json,{attachments:{entryVideo:{cloudPath:'test-video'},photo:{},medicalCertificate:{},music:{}},review:{videoStatus:'pending',paymentStatus:'received',paymentAmountCents:10000}});
   const review=(row,action,fields={})=>api('POST',`/api/tenants/${tenantKey}/registrations`,{registrationId:row.id,athleteId:row.profile_json.id,action,...fields},cookie);
   assert.equal((await review(lead,'approve-video',{entryVideoPath:'outdated-video'})).body.error,'registration-changed');
@@ -187,6 +187,9 @@ const cases=[
   const blocked=await review(lead,'approve-roster');
   assert.equal(blocked.status,409);assert.match(blocked.body.message,/riferimento del secondo atleta/);
   assert.equal((await review(partner,'save-reference',{schoolName:'QA school'})).status,200);
+  assert.match((await review(lead,'approve-roster')).body.message,/certificato del secondo atleta/);
+  assert.equal((await review(partner,'set-certificate-exemption',{exempt:true})).status,200);
+  assert.ok(partner.profile_json.review.medicalCertificateExemptAt);
   const paidReview=structuredClone(lead.profile_json.review);
   lead.profile_json.review.paymentStatus='pending';
   const unpaid=await review(lead,'approve-roster');

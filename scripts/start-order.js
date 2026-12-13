@@ -67,7 +67,7 @@
   }
 
   function archivedRegistration(entry, synced, approvedDuoCodes) {
-    return Boolean(synced || entry.profile?.review?.status === 'withdrawn'
+    return Boolean(synced || ['withdrawn', 'duplicate'].includes(entry.profile?.review?.status)
       || (entry.profile?.duoRole === 'partner' && approvedDuoCodes.has(entry.profile.duoCode)));
   }
 

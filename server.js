@@ -132,10 +132,12 @@ function cleanProfile(value = {}) {
   const review = {
     facChecks: { video: reviewValue.facChecks?.video === true, eligibility: reviewValue.facChecks?.eligibility === true, duo: reviewValue.facChecks?.duo === true },
     status: String(reviewValue.status || 'submitted').slice(0, 40),
+    ...(reviewValue.status === 'duplicate' ? { duplicateOfAthleteId: String(reviewValue.duplicateOfAthleteId || '').slice(0, 80) } : {}),
     videoStatus: String(reviewValue.videoStatus || 'pending').slice(0, 40),
     paymentStatus: String(reviewValue.paymentStatus || 'pending').slice(0, 40),
     paymentAmountCents: Number.isSafeInteger(reviewValue.paymentAmountCents) && reviewValue.paymentAmountCents > 0 ? reviewValue.paymentAmountCents : null,
     paymentRecordedAt: String(reviewValue.paymentRecordedAt || '').slice(0, 40),
+    medicalCertificateExemptAt: String(reviewValue.medicalCertificateExemptAt || '').slice(0, 40),
     requestedCategoryId: String(reviewValue.requestedCategoryId || value.categoryId || '').slice(0, 140),
     assignedCategoryId: String(reviewValue.assignedCategoryId || '').slice(0, 140),
     reason: String(reviewValue.reason || '').trim().slice(0, 1200),
@@ -451,7 +453,7 @@ function isFac2027(tenantKey, event) {
 async function facDuo(supabase, eventId, code) {
   const { data, error } = await supabase.rpc('scoreflow_fac2027_duo', { event_key: eventId, duo_code: code });
   if (error) throw databaseError(error);
-  return (data || []).filter(entry => entry.profile.review?.status !== 'withdrawn');
+  return (data || []).filter(entry => !['withdrawn', 'duplicate'].includes(entry.profile.review?.status));
 }
 
 async function facAvailability(supabase, eventId) {
@@ -520,8 +522,12 @@ function duoPartnerMissing(lead, partner) {
   if (!lead.duoCode) return [];
   if (!partner) return ['preiscrizione del secondo atleta'];
   return [!partner.attachments?.photo && 'foto del secondo atleta',
-    !partner.attachments?.medicalCertificate && 'certificato del secondo atleta',
+    medicalCertificateMissing(partner, true) && 'certificato del secondo atleta',
     referenceMissing(partner, ' del secondo atleta')].filter(Boolean);
+}
+
+function medicalCertificateMissing(profile, fac2027) {
+  return !profile.attachments?.medicalCertificate && !(fac2027 && profile.review?.medicalCertificateExemptAt);
 }
 
 function referenceMissing(profile, suffix = '') {
@@ -552,7 +558,7 @@ function registrationCompleteness(profile, fac2027 = false) {
     if (reference) missing.push(reference);
   }
   if (!attachments.photo) missing.push('foto');
-  if (!attachments.medicalCertificate) missing.push('certificato medico');
+  if (medicalCertificateMissing(profile, fac2027)) missing.push('certificato medico');
   if (!attachments.music) missing.push('MP3');
   return { complete: missing.length === 0, missing };
 }
@@ -573,7 +579,7 @@ function canUploadAthleteFile(event, tenantKey, profile, kind) {
   if (!isFac2027(tenantKey, event)) {
     return kind !== 'paymentReceipt' && ['pre-registration', 'registration'].includes(phase);
   }
-  if (profile.review?.status === 'withdrawn' || (profile.review?.status === 'roster-approved' && kind !== 'paymentReceipt')
+  if (['withdrawn', 'duplicate'].includes(profile.review?.status) || (profile.review?.status === 'roster-approved' && kind !== 'paymentReceipt')
     || (profile.duoRole === 'partner' && ['entryVideo', 'music', 'paymentReceipt'].includes(kind))) return false;
   if (phase === 'pre-registration') return kind !== 'paymentReceipt';
   return phase === 'registration' && profile.review?.videoStatus === 'approved'
@@ -1330,7 +1336,7 @@ async function handleApi(request, response, requestUrl) {
     const adding = body.action === 'add' && (fac2027 || Array.isArray(accountProfile.athletes));
     const existing = adding ? null : findAccountAthlete(accountProfile, Array.isArray(accountProfile.athletes) ? String(body.athleteId || profile.id) : '');
     if (!adding && !existing) { sendJson(response, 404, { error: 'athlete-not-found', message: 'Scheda non trovata.' }); return true; }
-    if (fac2027 && ['withdrawn', 'roster-approved'].includes(existing?.review?.status)) {
+    if (fac2027 && ['withdrawn', 'duplicate', 'roster-approved'].includes(existing?.review?.status)) {
       throw accountFailure('Questa scheda è bloccata. Contatta la regia per eventuali correzioni.', 409);
     }
     if (fac2027) await prepareFacAthlete(supabase, event, profile, existing);
@@ -1394,7 +1400,7 @@ async function handleApi(request, response, requestUrl) {
       }));
     });
     if (fac2027) {
-      const active = registrations.filter(entry => entry.profile.duoCode && entry.profile.review.status !== 'withdrawn');
+      const active = registrations.filter(entry => entry.profile.duoCode && !['withdrawn', 'duplicate'].includes(entry.profile.review.status));
       const pairs = new Map();
       for (const entry of active) {
         const code = entry.profile.duoCode;
@@ -1423,7 +1429,7 @@ async function handleApi(request, response, requestUrl) {
     const registrationId = String(body.registrationId || '');
     const athleteId = String(body.athleteId || '');
     const action = String(body.action || '');
-    const allowedActions = new Set(['save-reference', 'save-review', 'approve-video', 'request-video', 'mark-paid', 'mark-unpaid', 'approve-roster', 'withdraw', 'restore', 'send-notification']);
+    const allowedActions = new Set(['save-reference', 'set-certificate-exemption', 'save-review', 'approve-video', 'request-video', 'mark-paid', 'mark-unpaid', 'approve-roster', 'withdraw', 'restore', 'send-notification']);
     if (!registrationId || !allowedActions.has(action)) { sendJson(response, 400, { error: 'invalid-review', message: 'Operazione di revisione non valida.' }); return true; }
     const { data: row, error } = await auth.supabase.from(registrationTable).select('id,event_id,email,profile_json,status,created_at,updated_at').eq('tenant_key', adminRoute.tenantKey).eq('id', registrationId).maybeSingle();
     if (error) throw databaseError(error);
@@ -1432,17 +1438,27 @@ async function handleApi(request, response, requestUrl) {
     if (!Array.isArray(accountProfile.athletes) && !row.profile_json?.id) accountProfile.id = `legacy-${row.id}`;
     const profile = findAccountAthlete(accountProfile, athleteId);
     if (!profile) { sendJson(response, 404, { error: 'athlete-not-found', message: 'Atleta non trovato.' }); return true; }
+    if (profile.review?.status === 'duplicate') {
+      throw accountFailure('Questa scheda è archiviata come duplicato. Usa la scheda attiva.', 409, 'duplicate-registration');
+    }
     const now = new Date().toISOString();
-    if (action === 'save-reference') {
+    if (['save-reference', 'set-certificate-exemption'].includes(action)) {
       const tenant = await readTenant(auth.supabase, adminRoute.tenantKey, 'state_json');
       const event = stateFromRow(tenant?.state_json).events?.find(item => item.id === row.event_id);
       if (!isFac2027(adminRoute.tenantKey, event) || ['withdrawn', 'roster-approved'].includes(profile.review?.status)) {
-        throw accountFailure('La scheda non consente modifiche al riferimento.', 409);
+        throw accountFailure('La scheda non consente questa modifica.', 409);
       }
-      const { schoolName, coachName } = cleanProfile({ schoolName: body.schoolName, coachName: body.coachName });
-      const next = { ...profile, schoolName, coachName };
-      const missing = referenceMissing(next);
-      if (missing) throw accountFailure(`Dati mancanti: ${missing}.`, 400, 'minor-reference-required');
+      let next;
+      if (action === 'save-reference') {
+        const { schoolName, coachName } = cleanProfile({ schoolName: body.schoolName, coachName: body.coachName });
+        next = { ...profile, schoolName, coachName };
+        const missing = referenceMissing(next);
+        if (missing) throw accountFailure(`Dati mancanti: ${missing}.`, 400, 'minor-reference-required');
+      } else {
+        if (typeof body.exempt !== 'boolean') throw accountFailure('Indica se la verifica ha confermato l’esenzione.', 400);
+        const medicalCertificateExemptAt = body.exempt ? (profile.review.medicalCertificateExemptAt || now) : '';
+        next = { ...profile, review: { ...profile.review, medicalCertificateExemptAt } };
+      }
       const { data: updated, error: updateError } = await auth.supabase.from(registrationTable)
         .update({ profile_json: replaceAccountAthlete(accountProfile, next), updated_at: now })
         .eq('tenant_key', adminRoute.tenantKey).eq('id', row.id).eq('updated_at', row.updated_at).select('id').maybeSingle();

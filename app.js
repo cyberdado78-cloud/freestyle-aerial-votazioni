@@ -1255,6 +1255,12 @@
     entries.forEach(entry => {
       const profile = entry.profile || {};
       const review = profile.review || {};
+      if (review.status === "duplicate") {
+        const activeProfile = entries.find(item => item.athleteId === review.duplicateOfAthleteId)?.profile;
+        const activeName = activeProfile ? `${activeProfile.firstName} ${activeProfile.lastName}`.trim() : "";
+        archivedCards.push(`<article class="registration-review-card"><div class="registration-review-head"><div><p class="eyebrow">Iscrizione archiviata</p><h3>${escapeHtml(`${profile.firstName || ""} ${profile.lastName || ""}`.trim())}</h3></div><span class="state-badge dns">Duplicato</span></div>${activeName ? `<p>Scheda da usare: <strong>${escapeHtml(activeName)}</strong></p>` : ""}</article>`);
+        return;
+      }
       const partner = registrations.fac2027 && profile.duoRole === "partner";
       const waitingForPartner = registrations.fac2027 && profile.duoRole === "lead" && !entry.duoPaired;
       const synced = syncedEntry(entry);
@@ -1269,6 +1275,9 @@
         ["Certificato", profile.attachments?.medicalCertificate], ["MP3", profile.attachments?.music],
         ...(registrations.fac2027 ? [["Contabile", profile.attachments?.paymentReceipt]] : [])
       ].map(([label, file]) => `<span class="registration-check ${file ? "ok" : "missing"}">${file ? "✓" : "○"} ${label}</span>`).join("");
+      const certificateExempt = Boolean(review.medicalCertificateExemptAt);
+      const certificateExemption = registrations.fac2027 && !archived && (!profile.attachments?.medicalCertificate || certificateExempt)
+        ? `<p>${certificateExempt ? "Esenzione dal certificato agonistico verificata dalla regia." : "Iscrizione dall’estero: registra l’esenzione solo dopo aver verificato che il certificato agonistico non sia richiesto per questa atleta."} <button type="button" class="button mini ghost review-action" data-action="set-certificate-exemption" data-key="${escapeHtml(key)}">${certificateExempt ? "Revoca esenzione certificato" : "Registra esenzione certificato"}</button></p>` : "";
       const notificationHistory = (review.notifications || []).slice().reverse().map(notification => {
         const statusLabel = notification.deliveryStatus === "sent" ? "Email inviata" : notification.deliveryStatus === "failed" ? "Invio fallito" : "In attesa di configurazione";
         return `<div class="registration-notification ${notification.deliveryStatus || "pending"}"><div><strong>${escapeHtml(notification.subject || "Comunicazione")}</strong><small>${new Date(notification.createdAt || Date.now()).toLocaleString("it-IT")} · ${statusLabel}</small><p>${escapeHtml(notification.message || "").replace(/\n/g, "<br>")}</p>${notification.error ? `<em>${escapeHtml(notification.error)}</em>` : ""}</div>${notification.deliveryStatus !== "sent" ? `<button class="button mini ghost review-action" data-action="send-notification" data-notification-id="${escapeHtml(notification.id)}" data-key="${escapeHtml(key)}">Riprova invio</button>` : ""}</div>`;
@@ -1278,7 +1287,7 @@
         <div class="registration-review-meta"><div><span>Coach</span><strong>${escapeHtml(profile.coachName || "—")}</strong><small>${escapeHtml(profile.coachPhone || "—")}</small></div><div><span>Disciplina</span><strong>${escapeHtml(profile.discipline || "—")}</strong><small>${escapeHtml(profile.categoryName || categoryName(event, profile.categoryId) || "—")}</small></div><div><span>Pagamento</span><strong>${review.paymentStatus === "received" ? (review.paymentAmountCents ? `Ricevuto · ${new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" }).format(review.paymentAmountCents / 100)}` : "Ricevuto") : "Da ricevere"}</strong><small>Conferma manuale della regia</small></div></div>
         ${profile.duoCode ? `<p>DUO · ${partner ? "Secondo atleta" : "Referente"} · ${entry.duoPaired ? "Abbinato" : "In attesa"} · <code>${escapeHtml(profile.duoCode)}</code></p>` : ""}
         ${registrations.fac2027 && !archived ? `<details><summary>Scuola o coach di riferimento</summary><div class="operational-form"><label>Scuola <input data-review-school value="${escapeHtml(profile.schoolName || "")}"></label><label>Coach <input data-review-coach value="${escapeHtml(profile.coachName || "")}"></label><button class="button mini ghost review-action" data-action="save-reference" data-key="${escapeHtml(key)}">Salva riferimento</button></div></details>` : ""}
-        <div class="registration-checks">${fileState}</div>${event.competitionRules?.enabled ? `<div class="operational-form"><p class="wide">${escapeHtml(ScoreFlowRules.issues(event, profile, entry.createdAt || entry.created_at).join(" "))}</p>${(event.competitionRules.profile==='custom'?[]:[["video","Video: durata, ripresa e livello verificati"],["eligibility","Vittorie precedenti e requisiti verificati"],["duo","Entrambi i componenti del duo verificati"]]).map(([key,label]) => `<label><input type="checkbox" data-fac-check="${key}" ${review.facChecks?.[key] ? "checked" : ""}>${label}</label>`).join("")}</div>` : ""}
+        <div class="registration-checks">${fileState}</div>${certificateExemption}${event.competitionRules?.enabled ? `<div class="operational-form"><p class="wide">${escapeHtml(ScoreFlowRules.issues(event, profile, entry.createdAt || entry.created_at).join(" "))}</p>${(event.competitionRules.profile==='custom'?[]:[["video","Video: durata, ripresa e livello verificati"],["eligibility","Vittorie precedenti e requisiti verificati"],["duo","Entrambi i componenti del duo verificati"]]).map(([key,label]) => `<label><input type="checkbox" data-fac-check="${key}" ${review.facChecks?.[key] ? "checked" : ""}>${label}</label>`).join("")}</div>` : ""}
         <div class="registration-review-controls"><label>Categoria assegnata<select data-review-category>${categoryOptions}</select></label><label class="wide">Motivazione / comunicazione<input data-review-reason value="${escapeHtml(review.reason || "")}" placeholder="Obbligatoria in caso di correzione o cambio categoria"></label></div>
         ${review.requestedCategoryId && review.requestedCategoryId !== profile.categoryId ? `<p class="category-change-note">Categoria richiesta inizialmente: <strong>${escapeHtml(categoryName(event, review.requestedCategoryId))}</strong> → assegnata: <strong>${escapeHtml(categoryName(event, profile.categoryId))}</strong></p>` : ""}
         <div class="registration-review-actions">
@@ -1307,7 +1316,7 @@
       <div class="inline-message ${loadError ? "error" : "success"}">${escapeHtml(loadError || message)}</div>
       ${organizationEmailPanel({ ...emailSettings, senderName: emailSettings?.senderName || organization.name.slice(0, 100) }, emailError)}
       <article class="dash-card"><div class="section-heading"><div><h3>Schede da gestire (${pendingCards.length})</h3><p>La regia controlla video, categoria, pagamento e documenti prima dell’inserimento manuale nel roster.</p></div></div><div class="registration-review-list">${pendingCards.join("") || '<p class="empty-cell">Nessuna scheda da gestire.</p>'}</div></article>
-      ${archivedCards.length ? `<details class="dash-card"><summary>Storico · confermate e ritirate (${archivedCards.length})</summary><div class="registration-review-list">${archivedCards.join("")}</div></details>` : ""}`;
+      ${archivedCards.length ? `<details class="dash-card"><summary>Storico iscrizioni (${archivedCards.length})</summary><div class="registration-review-list">${archivedCards.join("")}</div></details>` : ""}`;
     bindOrganizationEmail(organization);
     $("#registrationSettings").addEventListener("submit", submitEvent => {
       submitEvent.preventDefault();
@@ -1339,6 +1348,17 @@
         try {
           await reviewRegistration(organization, entry, action, { schoolName: $("[data-review-school]", card).value, coachName: $("[data-review-coach]", card).value });
           renderRegistrations(organization, "Riferimento aggiornato.");
+        } catch (error) { showToast(error.message); button.disabled = false; }
+        return;
+      }
+      if (action === "set-certificate-exemption") {
+        const exempt = !entry.profile.review?.medicalCertificateExemptAt;
+        const athleteName = `${entry.profile.firstName} ${entry.profile.lastName}`;
+        if (!confirm(exempt ? `Confermi di aver verificato che a ${athleteName}, iscritta dall’estero, non è richiesto il certificato agonistico?` : `Revocare l’esenzione per ${athleteName}?`)) return;
+        button.disabled = true;
+        try {
+          await reviewRegistration(organization, entry, action, { exempt });
+          renderRegistrations(organization, exempt ? "Esenzione registrata." : "Esenzione revocata.");
         } catch (error) { showToast(error.message); button.disabled = false; }
         return;
       }
@@ -1406,7 +1426,7 @@
     const card = (kind, label, help, accept) => {
       const file = attachments[kind];
       const canUpload = config.fac2027
-        ? (profile.review?.status !== "withdrawn" && (profile.review?.status !== "roster-approved" || kind === "paymentReceipt")) && ((config.phase === "pre-registration" && kind !== "paymentReceipt") || (completing && !file && ["music", "paymentReceipt"].includes(kind)))
+        ? (!["withdrawn", "duplicate"].includes(profile.review?.status) && (profile.review?.status !== "roster-approved" || kind === "paymentReceipt")) && ((config.phase === "pre-registration" && kind !== "paymentReceipt") || (completing && !file && ["music", "paymentReceipt"].includes(kind)))
         : ["pre-registration", "registration"].includes(config.phase);
       const duration = kind === "music" && file?.durationSeconds ? ` · durata ${formatDuration(file.durationSeconds)}` : "";
       return `<div class="registration-file-card" data-file-kind="${kind}">
@@ -1421,7 +1441,7 @@
       <div class="registration-file-list">
         ${card("photo", "Foto di riconoscimento", "JPG, PNG o WEBP · massimo 8 MB", "image/*")}
         ${partner ? "" : card("entryVideo", "Video entry", "Video · massimo 50 MB", "video/*")}
-        ${card("medicalCertificate", "Certificato medico agonistico", "PDF o immagine · massimo 15 MB", ".pdf,application/pdf,image/*")}
+        ${config.fac2027 && profile.review?.medicalCertificateExemptAt ? "<p>Esenzione dal certificato agonistico verificata dall’organizzazione.</p>" : card("medicalCertificate", "Certificato medico agonistico", "PDF o immagine · massimo 15 MB", ".pdf,application/pdf,image/*")}
         ${partner ? "" : card("music", "Musica della performance", "File audio MP3 · massimo 50 MB", "audio/mpeg,audio/mp3,.mp3")}
         ${config.fac2027 && !partner && (completing || attachments.paymentReceipt) ? card("paymentReceipt", "Contabile del bonifico", "PDF, JPG, PNG o WEBP · massimo 8 MB", "application/pdf,image/jpeg,image/png,image/webp") : ""}
       </div>`;
@@ -1672,21 +1692,23 @@
       else if (review.status !== "roster-approved" && (duo?.paymentReceived || (!duo && review.paymentStatus === "received" && (!paymentConfirmed || config.phase === "pre-registration")))) registrationStatus += " · pagamento ricevuto";
       else if (duo?.receiptSubmitted) registrationStatus = "contabile in verifica";
       if (review.status === "withdrawn") registrationStatus = "ritirato";
+      if (review.status === "duplicate") registrationStatus = "scheda archiviata come duplicato";
       const reservationPanel = config.fac2027 ? `<section class="athlete-review-message ${videoSubmitted ? "success" : "warning"}"><strong>${videoSubmitted ? "Posto riservato" : "Posto non ancora riservato"}</strong><p>${videoSubmitted ? "Il video entry è stato caricato: la coreografia occupa ora un posto nella disciplina scelta." : "La creazione della scheda non blocca un posto. Completa la preiscrizione e carica il video entry: solo allora la coreografia verrà conteggiata tra gli 80 posti del cerchio o i 120 dei tessuti."}</p></section>` : "";
       const duoPanel = duo ? `<section class="athlete-review-message"><strong>${duo.paired ? "DUO abbinato" : "Abbinamento DUO"}</strong><p>${duoPartner ? "Il referente carica video entry, MP3 e contabile. Carica la tua foto e il tuo certificato nella tua scheda." : "Condividi questo codice con il secondo atleta. Scegliete la stessa disciplina e categoria. Come referente carichi il video entry, l’MP3 e la contabile del DUO."}</p><code>${escapeHtml(formProfile.duoCode)}</code>${duoPartner ? "" : ' <button class="button mini ghost copy-duo-code" type="button">Copia codice</button>'}</section>` : "";
       const profileFields = athleteProfileFields(config, formProfile, false);
-      const fields = config.fac2027 && !profileOpen
+      const profileEditable = profileOpen && review.status !== "duplicate";
+      const fields = config.fac2027 && !profileEditable
         ? `<fieldset class="athlete-registration-form registration-locked-fields wide" disabled>${profileFields}</fieldset>`
         : profileFields;
       const paymentPanel = selectedForPayment && review.paymentStatus !== "received" && !duo?.paymentReceived ? `<section class="athlete-review-message success"><strong>Iscrizione definitiva e pagamento</strong><p>Versa la quota con un bonifico a Freestyle Academy A.S.D. Trovi l’IBAN nel <a href="https://www.freestyle-academy.it/fac-2027" target="_blank" rel="noopener">regolamento FAC 2027</a>. La quota è di 60 € per il singolo e di 100 € per il DUO. Carica la contabile nella tua scheda. L’organizzazione confermerà l’iscrizione dopo aver verificato l’accredito.</p></section>` : "";
       const lockedMessage = config.fac2027
         ? '<strong>Per modificare i dati o sostituire un file scrivi a <a href="mailto:freestyleaerialcompetition@gmail.com">freestyleaerialcompetition@gmail.com</a>.</strong>'
         : open ? "<strong>I dati gara sono bloccati; puoi ancora caricare i documenti mancanti.</strong>" : "<strong>Il termine per le modifiche è scaduto.</strong>";
-      const groupPanel = isGroup || config.fac2027 ? `<article class="registration-card group-dashboard"><div class="registration-card-head"><div><p class="eyebrow">${isGroup ? "Account scuola / coach" : "Account atleta"}</p><h2>${escapeHtml(isGroup ? account.profile.manager?.schoolName || "Gestione gruppo" : "Le tue coreografie")}</h2><p>${escapeHtml(account.email)} · ${athletes.length} ${isGroup ? "schede atleti" : "coreografie"}</p></div>${profileOpen ? `<button class="button primary add-group-athlete" type="button">${isGroup ? "+ Aggiungi atleta" : "+ Aggiungi coreografia"}</button>` : ""}</div><div class="group-athlete-list">${athletes.map(item => `<button type="button" class="group-athlete-item ${selected?.id === item.id ? "active" : ""}" data-group-athlete="${escapeHtml(item.id)}"><span>${escapeHtml((item.firstName || "A").charAt(0))}</span><div><strong>${escapeHtml(`${item.firstName || "Nuovo"} ${item.lastName || "atleta"}`)}</strong><small>${escapeHtml([item.discipline, item.categoryName || "Categoria da completare", item.choreographyTitle].filter(Boolean).join(" · "))}</small></div><em>${({ submitted: "Da verificare", "video-approved": "Video approvato", "changes-requested": "Da correggere", "roster-approved": "Nel roster", withdrawn: "Ritirato" })[item.review?.status] || "Preiscrizione"}</em></button>`).join("")}</div></article>` : "";
+      const groupPanel = isGroup || config.fac2027 ? `<article class="registration-card group-dashboard"><div class="registration-card-head"><div><p class="eyebrow">${isGroup ? "Account scuola / coach" : "Account atleta"}</p><h2>${escapeHtml(isGroup ? account.profile.manager?.schoolName || "Gestione gruppo" : "Le tue coreografie")}</h2><p>${escapeHtml(account.email)} · ${athletes.length} ${isGroup ? "schede atleti" : "coreografie"}</p></div>${profileOpen ? `<button class="button primary add-group-athlete" type="button">${isGroup ? "+ Aggiungi atleta" : "+ Aggiungi coreografia"}</button>` : ""}</div><div class="group-athlete-list">${athletes.map(item => `<button type="button" class="group-athlete-item ${selected?.id === item.id ? "active" : ""}" data-group-athlete="${escapeHtml(item.id)}"><span>${escapeHtml((item.firstName || "A").charAt(0))}</span><div><strong>${escapeHtml(`${item.firstName || "Nuovo"} ${item.lastName || "atleta"}`)}</strong><small>${escapeHtml([item.discipline, item.categoryName || "Categoria da completare", item.choreographyTitle].filter(Boolean).join(" · "))}</small></div><em>${({ submitted: "Da verificare", "video-approved": "Video approvato", "changes-requested": "Da correggere", "roster-approved": "Nel roster", withdrawn: "Ritirato", duplicate: "Duplicato" })[item.review?.status] || "Preiscrizione"}</em></button>`).join("")}</div></article>` : "";
       const statusMessage = review.reason ? `<div class="athlete-review-message ${review.status === "changes-requested" ? "warning" : "success"}"><strong>${review.status === "changes-requested" ? "Richiesta della regia" : "Aggiornamento iscrizione"}</strong><p>${escapeHtml(review.reason)}</p></div>` : "";
       const athleteNotifications = (review.notifications || []).slice().reverse().map(notification => `<article class="athlete-notification"><span>${notification.deliveryStatus === "sent" ? "✓" : "•"}</span><div><strong>${escapeHtml(notification.subject || "Aggiornamento")}</strong><small>${new Date(notification.createdAt || Date.now()).toLocaleString("it-IT")}</small><p>${escapeHtml(notification.message || "").replace(/\n/g, "<br>")}</p></div></article>`).join("");
       const athleteCommunicationPanel = !addingAthlete && athleteNotifications ? `<section class="athlete-communications"><div><p class="eyebrow">Comunicazioni</p><h3>Messaggi della regia</h3></div>${athleteNotifications}</section>` : "";
-      content.innerHTML = `${groupPanel}<article class="registration-card"><div class="registration-card-head"><div><p class="eyebrow">${addingAthlete ? "Nuova scheda" : "Area riservata"}</p><h2>${addingAthlete ? (isGroup ? "Aggiungi un atleta" : "Aggiungi una coreografia") : escapeHtml(`${formProfile.firstName || "Scheda"} ${formProfile.lastName || "atleta"}`)}</h2><p>${escapeHtml(account.email)} · stato: <strong>${registrationStatus}</strong></p></div><span class="state-badge ${review.status === "changes-requested" ? "delayed" : "completed"}">${addingAthlete ? "Nuovo" : review.videoStatus === "approved" ? "Video approvato" : "Credenziali verificate"}</span></div>${message ? `<div class="demo-message"><span>✓</span>${escapeHtml(message)}</div>` : ""}${statusMessage}${athleteCommunicationPanel}${reservationPanel}${duoPanel}${paymentPanel}<form id="athleteProfileForm" class="athlete-registration-form">${fields}${addingAthlete ? "" : athleteRegistrationFiles(config, formProfile)}<div class="wide portal-actions"><button class="button primary" type="submit" ${profileOpen ? "" : "disabled"}>${addingAthlete ? "Salva nuova scheda" : "Salva aggiornamenti"}</button>${addingAthlete ? '<button class="button ghost cancel-group-athlete" type="button">Annulla</button>' : ""}${profileOpen ? "" : lockedMessage}</div></form></article>`;
+      content.innerHTML = `${groupPanel}<article class="registration-card"><div class="registration-card-head"><div><p class="eyebrow">${addingAthlete ? "Nuova scheda" : "Area riservata"}</p><h2>${addingAthlete ? (isGroup ? "Aggiungi un atleta" : "Aggiungi una coreografia") : escapeHtml(`${formProfile.firstName || "Scheda"} ${formProfile.lastName || "atleta"}`)}</h2><p>${escapeHtml(account.email)} · stato: <strong>${registrationStatus}</strong></p></div><span class="state-badge ${review.status === "changes-requested" ? "delayed" : "completed"}">${addingAthlete ? "Nuovo" : review.videoStatus === "approved" ? "Video approvato" : "Credenziali verificate"}</span></div>${message ? `<div class="demo-message"><span>✓</span>${escapeHtml(message)}</div>` : ""}${statusMessage}${athleteCommunicationPanel}${reservationPanel}${duoPanel}${paymentPanel}<form id="athleteProfileForm" class="athlete-registration-form">${fields}${addingAthlete ? "" : athleteRegistrationFiles(config, formProfile)}<div class="wide portal-actions"><button class="button primary" type="submit" ${profileEditable ? "" : "disabled"}>${addingAthlete ? "Salva nuova scheda" : "Salva aggiornamenti"}</button>${addingAthlete ? '<button class="button ghost cancel-group-athlete" type="button">Annulla</button>' : ""}${profileOpen ? "" : lockedMessage}</div></form></article>`;
       $("#registrationLogout").classList.remove("hidden");
       bindFacCategories($("#athleteProfileForm"), config);
       bindFacMinorReference($("#athleteProfileForm"), config);

@@ -52,6 +52,8 @@ supabase.auth={
  admin:{generateLink:async body=>{authCalls.push(['link',body]);return body.email==='missing@example.invalid'?{data:{},error:{}}:{data:{properties:{hashed_token:'a'.repeat(64)}},error:null};},signOut:async()=>({error:null})}
 };
 supabase.rpc=async(name,body)=>{authCalls.push(['rpc',name,body]);
+if(name==='scoreflow_fac2027_availability')return{data:[{discipline:'cerchio',booked:0,capacity:80}],error:null};
+if(name==='scoreflow_fac2027_duo')return{data:(tables.get('scoreflow_athlete_accounts')||[]).filter(r=>r.event_id===body.event_key).flatMap(r=>(r.profile_json.athletes||[r.profile_json]).filter(profile=>profile.duoCode===body.duo_code).map(profile=>({profile}))),error:null};
 if(name==='scoreflow_redeem_license'){
  const rows=tables.get('scoreflow_license_codes')||[],row=rows.find(r=>r.code_hash===body.p_hash);
  if(!row || row.owner_id && row.owner_id!==body.p_owner)return{data:null,error:{message:'scoreflow:invalid-license'}};
@@ -158,6 +160,31 @@ const cases=[
  ['expired owner can still request a signed download link',async()=>{objects.set('scoreflow-files/qa-owner/file.pdf',Buffer.from('qa'));const r=await api('POST','/api/tenants/qa-owner/files/sign',{path:'qa-owner/file.pdf'},cookie);assert.equal(r.status,200);}],
  ['trial quota caps concurrent delivery attempts before provider calls',async()=>{owner().trial_ends_at=new Date(Date.now()+86400000).toISOString();const before=providerCalls.length;const result=await Promise.all(Array.from({length:15},(_,i)=>context.api.deliverNotification('qa@example.invalid',{id:'quota-'+i,subject:'QA',message:'QA'},{},{trial:true,tenantKey:'qa-owner',apiKey:'re_MOCK_ONLY',from:'sender@example.invalid'})));assert.equal(result.filter(x=>x.deliveryStatus==='sent').length,10);assert.equal(providerCalls.length-before,10);}],
  ['server files and encoded traversal cannot be downloaded',async()=>{for(const path of ['/server.js','/db.js','/scripts/license-service.js','/scripts/shop-licenses.js','/scripts/create-license.js','/scripts/extract-regulation.cjs','/package.json','/trial-schema.sql','/assets/../server.js','/assets/%2e%2e/server.js'])assert.equal(context.api.resolvePublicFile(path),null);assert.ok(context.api.resolvePublicFile('/app.js'));}],
+ ['FAC minor signup and final Duo approval enforce a reference per member over HTTP',async()=>{
+  const tenantKey='freestyle-academy-asd-cc67c735', eventId='qa-fac-event';
+  const event={id:eventId,startsAt:'2027-04-17',endsAt:'2027-04-18',disciplines:['Cerchio'],categories:[{id:'duo',name:'Duo',discipline:'Cerchio'}],registration:{enabled:true,preRegistrationOpensAt:new Date(Date.now()-86400000).toISOString(),preRegistrationClosesAt:new Date(Date.now()+86400000).toISOString(),registrationClosesAt:new Date(Date.now()+172800000).toISOString()}};
+  tables.get('scoreflow_tenants').push({tenant_key:tenantKey,state_json:{events:[event]},revision:1});
+  tables.get('scoreflow_organization_accounts').push({tenant_key:tenantKey,owner_id:user.id,trial_ends_at:event.registration.registrationClosesAt});
+  const athlete={firstName:'QA',lastName:'FAC',birthDate:`${new Date().getUTCFullYear()-16}-01-01`,discipline:'Cerchio',categoryId:'duo',privacyAccepted:true};
+  const enroll=(email,profile)=>api('POST','/api/athlete/enroll',{tenantKey,email:email+'@example.invalid',password:'QA-fac-only-123',profile});
+  assert.equal((await enroll('no-ref',athlete)).body.error,'minor-reference-required');
+  assert.equal((await enroll('lead',{...athlete,coachName:'QA coach'})).status,201);
+  const accounts=tables.get('scoreflow_athlete_accounts'),lead=accounts.find(a=>a.email==='lead@example.invalid');
+  assert.equal((await enroll('partner',{...athlete,duoJoinCode:lead.profile_json.duoCode})).body.error,'minor-reference-required');
+  assert.equal((await enroll('partner',{...athlete,schoolName:'QA school',duoJoinCode:lead.profile_json.duoCode})).status,201);
+  const partner=accounts.find(a=>a.email==='partner@example.invalid');
+  partner.profile_json.schoolName=''; // A legacy/incomplete entry can still be in the archive or import.
+  partner.profile_json.attachments={photo:{},medicalCertificate:{}};
+  Object.assign(lead.profile_json,{attachments:{photo:{},medicalCertificate:{},music:{},paymentReceipt:{cloudPath:'test-only'}},review:{videoStatus:'approved',paymentStatus:'received'}});
+  event.registration.preRegistrationClosesAt=new Date(Date.now()-1000).toISOString();
+  const review=(row,action,fields={})=>api('POST',`/api/tenants/${tenantKey}/registrations`,{registrationId:row.id,athleteId:row.profile_json.id,action,...fields},cookie);
+  const blocked=await review(lead,'approve-roster');
+  assert.equal(blocked.status,409);assert.match(blocked.body.message,/riferimento del secondo atleta/);
+  assert.equal((await review(partner,'save-reference',{schoolName:'QA school'})).status,200);
+  const approved=await review(lead,'approve-roster');
+  assert.equal(approved.status,200);assert.equal(approved.body.registration.profile.review.status,'roster-approved');
+  assert.equal(approved.body.registration.partnerName,'QA FAC');
+ }],
  ['logout clears both session cookies',async()=>{const r=await api('POST','/api/account/logout',{},cookie);assert.equal(r.status,200);assert.ok(r.cookies.every(x=>x.includes('Max-Age=0')));}],
  ['repeated login attempts are rate limited',async()=>{for(let i=0;i<7;i++)await api('POST','/api/account/login',{email:'rate@example.invalid',password:'wrong'});assert.equal((await api('POST','/api/account/login',{email:'rate@example.invalid',password:'wrong'})).status,429);}]
 ];

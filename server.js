@@ -1,4 +1,5 @@
 const JuryWorkflow = require('./scripts/jury-workflow');
+const FacReference = require('./scripts/fac-minor-reference');
 const Licenses = require('./scripts/license-service');
 const ShopLicenses = require('./scripts/shop-licenses');
 const http = require('node:http');
@@ -517,7 +518,25 @@ function duoPartnerMissing(lead, partner) {
   if (!lead.duoCode) return [];
   if (!partner) return ['preiscrizione del secondo atleta'];
   return [!partner.attachments?.photo && 'foto del secondo atleta',
-    !partner.attachments?.medicalCertificate && 'certificato del secondo atleta'].filter(Boolean);
+    !partner.attachments?.medicalCertificate && 'certificato del secondo atleta',
+    referenceMissing(partner, ' del secondo atleta')].filter(Boolean);
+}
+
+function referenceMissing(profile, suffix = '') {
+  const issue = FacReference.issue(profile);
+  return issue === 'date' ? `data di nascita valida${suffix}` : issue === 'missing' ? `scuola o coach di riferimento${suffix}` : '';
+}
+
+function validAthleteSubmission(response, profile, fac2027) {
+  if (!profile.firstName || !profile.lastName || !profile.discipline || !profile.categoryId || !profile.privacyAccepted
+    || (!fac2027 && (!profile.schoolName || !profile.coachName || !profile.coachPhone))) {
+    sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori.' });
+    return false;
+  }
+  const issue = fac2027 ? FacReference.issue(profile) : '';
+  if (!issue) return true;
+  sendJson(response, 400, { error: issue === 'date' ? 'invalid-birth-date' : 'minor-reference-required', message: FacReference.copyFor(profile.preferredLanguage)[issue] });
+  return false;
 }
 
 function registrationCompleteness(profile, fac2027 = false) {
@@ -527,6 +546,10 @@ function registrationCompleteness(profile, fac2027 = false) {
   if (review.videoStatus !== 'approved') missing.push('video entry approvato');
   if (review.paymentStatus !== 'received') missing.push('pagamento');
   if (fac2027 && !attachments.paymentReceipt?.cloudPath) missing.push('contabile del bonifico');
+  if (fac2027) {
+    const reference = referenceMissing(profile);
+    if (reference) missing.push(reference);
+  }
   if (!attachments.photo) missing.push('foto');
   if (!attachments.medicalCertificate) missing.push('certificato medico');
   if (!attachments.music) missing.push('MP3');
@@ -1166,10 +1189,10 @@ async function handleApi(request, response, requestUrl) {
     if (!/^\S+@\S+\.\S+$/.test(email) || password.length < 8) { sendJson(response, 400, { error: 'invalid-credentials', message: 'Inserisci un’email valida e una password di almeno 8 caratteri.' }); return true; }
     const profile = cleanAccountProfile(body.accountProfile || body.profile, { fromAthlete: true });
     const athletes = accountAthletes(profile);
-    if (!athletes.length || athletes.some(item => !item.firstName || !item.lastName || !item.schoolName || !item.coachName || !item.coachPhone || !item.discipline || !item.categoryId || !item.privacyAccepted)) {
-      sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori, inclusi scuola, coach e telefono coach.' }); return true;
-    }
-    if (isFac2027(tenantKey, event)) {
+    const fac2027 = isFac2027(tenantKey, event);
+    if (!athletes.length) { sendJson(response, 400, { error: 'incomplete-profile', message: 'Inserisci almeno una scheda atleta.' }); return true; }
+    for (const athlete of athletes) if (!validAthleteSubmission(response, athlete, fac2027)) return true;
+    if (fac2027) {
       for (const athlete of athletes) await prepareFacAthlete(supabase, event, athlete);
     } else for (const athlete of athletes) delete athlete.duoJoinCode;
     const now = new Date().toISOString();
@@ -1300,8 +1323,8 @@ async function handleApi(request, response, requestUrl) {
     const body = await readJsonBody(request, 512 * 1024);
     const accountProfile = cleanAccountProfile(account.profile_json || {});
     const profile = cleanAthleteSubmission(body.profile);
-    if (!profile.firstName || !profile.lastName || !profile.schoolName || !profile.coachName || !profile.coachPhone || !profile.discipline || !profile.categoryId || !profile.privacyAccepted) { sendJson(response, 400, { error: 'incomplete-profile', message: 'Completa tutti i campi obbligatori.' }); return true; }
     const fac2027 = isFac2027(session.tenant_key, event);
+    if (!validAthleteSubmission(response, profile, fac2027)) return true;
     const adding = body.action === 'add' && (fac2027 || Array.isArray(accountProfile.athletes));
     const existing = adding ? null : findAccountAthlete(accountProfile, Array.isArray(accountProfile.athletes) ? String(body.athleteId || profile.id) : '');
     if (!adding && !existing) { sendJson(response, 404, { error: 'athlete-not-found', message: 'Scheda non trovata.' }); return true; }
@@ -1392,7 +1415,7 @@ async function handleApi(request, response, requestUrl) {
     const registrationId = String(body.registrationId || '');
     const athleteId = String(body.athleteId || '');
     const action = String(body.action || '');
-    const allowedActions = new Set(['save-review', 'approve-video', 'request-video', 'mark-paid', 'mark-unpaid', 'approve-roster', 'withdraw', 'restore', 'send-notification']);
+    const allowedActions = new Set(['save-reference', 'save-review', 'approve-video', 'request-video', 'mark-paid', 'mark-unpaid', 'approve-roster', 'withdraw', 'restore', 'send-notification']);
     if (!registrationId || !allowedActions.has(action)) { sendJson(response, 400, { error: 'invalid-review', message: 'Operazione di revisione non valida.' }); return true; }
     const { data: row, error } = await auth.supabase.from(registrationTable).select('id,event_id,email,profile_json,status,created_at,updated_at').eq('tenant_key', adminRoute.tenantKey).eq('id', registrationId).maybeSingle();
     if (error) throw databaseError(error);
@@ -1402,6 +1425,24 @@ async function handleApi(request, response, requestUrl) {
     const profile = findAccountAthlete(accountProfile, athleteId);
     if (!profile) { sendJson(response, 404, { error: 'athlete-not-found', message: 'Atleta non trovato.' }); return true; }
     const now = new Date().toISOString();
+    if (action === 'save-reference') {
+      const tenant = await readTenant(auth.supabase, adminRoute.tenantKey, 'state_json');
+      const event = stateFromRow(tenant?.state_json).events?.find(item => item.id === row.event_id);
+      if (!isFac2027(adminRoute.tenantKey, event) || ['withdrawn', 'roster-approved'].includes(profile.review?.status)) {
+        throw accountFailure('La scheda non consente modifiche al riferimento.', 409);
+      }
+      const { schoolName, coachName } = cleanProfile({ schoolName: body.schoolName, coachName: body.coachName });
+      const next = { ...profile, schoolName, coachName };
+      const missing = referenceMissing(next);
+      if (missing) throw accountFailure(`Dati mancanti: ${missing}.`, 400, 'minor-reference-required');
+      const { data: updated, error: updateError } = await auth.supabase.from(registrationTable)
+        .update({ profile_json: replaceAccountAthlete(accountProfile, next), updated_at: now })
+        .eq('tenant_key', adminRoute.tenantKey).eq('id', row.id).eq('updated_at', row.updated_at).select('id').maybeSingle();
+      if (updateError) throw databaseError(updateError);
+      if (!updated) throw accountFailure('La scheda è stata aggiornata. Ricarica la pagina e riprova.', 409, 'registration-changed');
+      sendJson(response, 200, { registration: { id: row.id, athleteId: next.id, profile: next } });
+      return true;
+    }
     const review = { ...(profile.review || {}), reviewedAt: now, notificationPending: true };
     review.notifications = Array.isArray(review.notifications) ? review.notifications : [];
     if (body.categoryId) {
@@ -1751,7 +1792,7 @@ function resolvePublicFile(urlPath) {
   }
 
   if(decodedPath.split('/').includes('..')) return null;
-  if(decodedPath.startsWith('/scripts/') && !['/scripts/i18n.js','/scripts/jury-workflow.js','/scripts/competition-rules.js','/scripts/regulation-import.js'].includes(decodedPath)) return null;
+  if(decodedPath.startsWith('/scripts/') && !['/scripts/i18n.js','/scripts/jury-workflow.js','/scripts/competition-rules.js','/scripts/regulation-import.js','/scripts/fac-minor-reference.js','/scripts/start-order.js'].includes(decodedPath)) return null;
   if (!['/', '/index.html', '/app.js', '/styles.css', '/display.html', '/fac-2027-posti.html', '/esempio-partecipanti.csv', '/favicon.ico'].includes(decodedPath) && !/^\/(assets|scripts)\/[a-zA-Z0-9_./-]+$/.test(decodedPath)) return null;
   const relativePath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
   const requestedPath = path.resolve(publicRoot, relativePath);

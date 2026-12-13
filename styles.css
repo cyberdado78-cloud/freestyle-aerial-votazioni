@@ -146,3 +146,4 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,t
 .start-options article > button { margin-top:auto; }
 .start-login { margin:28px 0 0; text-align:center; }
 @media(max-width:680px) { .start-options { grid-template-columns:1fr; } .start-options article { padding:22px; } }
+.schedule-list section{display:grid;gap:7px}.schedule-list section h4{margin:12px 0 2px}.schedule-list section .schedule-category{grid-template-columns:32px minmax(0,1fr) auto}.schedule-list section .row-actions{display:flex;gap:5px}.schedule-list [data-start-group]{min-width:30px}.schedule-list [data-start-group]:disabled{opacity:.35;cursor:not-allowed}
